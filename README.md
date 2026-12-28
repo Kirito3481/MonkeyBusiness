@@ -8,6 +8,8 @@ Run [start.bat (Windows)](start.bat) or [start.sh (Linux, MacOS)](start.sh)
 
 [web interface](https://github.com/drmext/BounceTrippy/releases), [score import](utils/db)
 
+The web interface and the web api of the games show every player's card number and PIN. They answer the computer the server runs on; other computers are listed in `web_allowed` in [config.py](config.py).
+
 Player data is saved in `db.sqlite3`. A `db.json` from an older version is imported automatically on the first start and kept as a backup ([details and tools](utils/db)).
 
 ## Playable Games

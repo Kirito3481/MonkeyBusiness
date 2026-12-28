@@ -21,6 +21,11 @@ verbose_log = True
 reload = True  # set False on a production server; restarts on code change drop game connections
 keep_alive = 300  # seconds an idle game connection stays open (games reuse HTTP/1.1 connections)
 
+# Who may use the web interface (/webui) and the web api of the games (/iidx, /ddr, /gfdm) besides this computer
+# itself: they show and change every player's card number and PIN. Addresses ("192.168.0.10") or whole networks
+# ("192.168.0.0/24") of the computers the server is looked after from. Cabinets do not need to be listed.
+web_allowed = []
+
 arcade = "Manhwa"
 paseli = 10000
 maintenance_mode = False

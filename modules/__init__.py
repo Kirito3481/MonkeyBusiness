@@ -10,11 +10,13 @@ from core_common import core_process_request, core_prepare_response, E
 
 # Every .py file below this folder is executed once to collect what it offers:
 #   routers   the file's `router`, for url_slash 1 (pyeamu mounts them and builds services.get from them)
+#   api_routers   those of them that are the web api of a game (api.py): not for everybody, see pyeamu's WebGuard
 #   handlers  the file's public coroutines by lower-case name, for url_slash 0 (see forward_slashless)
 # The files run as anonymous modules, NOT as `modules.<game>.<file>`: a `from modules.x.y import z`
 # elsewhere therefore imports a second copy of that file. State that two files share has to live in
 # a module that is only ever reached through such an import (see modules/reflec/state.py).
 routers = []
+api_routers = []
 handlers = {}
 
 for module_path in glob(path.join(path.dirname(__file__), "**/*.py"), recursive=True):
@@ -27,6 +29,8 @@ for module_path in glob(path.join(path.dirname(__file__), "**/*.py"), recursive=
 
     if getattr(module, "router", None) is not None:
         routers.append(module.router)
+        if path.basename(module_path) == "api.py":
+            api_routers.append(module.router)
 
     if path.basename(module_path) == "api.py":
         continue  # web api of a game, never requested by a cabinet

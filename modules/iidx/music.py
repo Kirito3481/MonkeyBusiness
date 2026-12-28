@@ -23,6 +23,23 @@ class ClearFlags(IntEnum):
     FULL_COMBO = 7
 
 
+def _music_id(mid, game_version):
+    """The song number a request names, as the scores keep it: five digits. tricoro (20) sends it so, the
+    games before it send four (1905 for 19005)."""
+    if game_version == 20:
+        return int(mid)
+    m = str(mid)
+    return int("0".join([m[: len(m) - 2], m[-2:]]))
+
+
+def _chart(clid):
+    """(play_style, chart_id) of the scores for the chart number of a request: 0-2 are normal, hyper and
+    another of single play, 3-5 those of double play."""
+    if clid < 3:
+        return 0, clid + 1
+    return 1, clid - 2
+
+
 @router.post("/{gameinfo}/music/getrank")
 async def music_getrank(request: Request):
     request_info = await core_process_request(request)
@@ -147,22 +164,15 @@ async def music_reg(request: Request):
     pgreat_num = int(root.attrib["pgnum"])
     pid = int(root.attrib["pid"])
     ex_score = (pgreat_num * 2) + great_num
+    music_id = _music_id(root.attrib["mid"], game_version)
     if game_version == 20:
         is_death = int(root.attrib["is_death"])
-        music_id = int(root.attrib["mid"])
     else:
         is_death = 1 if clear_flg < ClearFlags.ASSIST_CLEAR else 0
-        m = str(root.attrib["mid"])
-        music_id = int("0".join([m[: len(m) - 2], m[-2:]]))
         if clear_flg == 6 and game_version < 19:
             clear_flg = ClearFlags.FULL_COMBO
 
-    if clid < 3:
-        note_id = clid + 1
-        play_style = 0
-    else:
-        note_id = clid - 2
-        play_style = 1
+    play_style, note_id = _chart(clid)
 
     ghost = root.find("ghost").text
 
@@ -343,14 +353,17 @@ async def music_reg(request: Request):
 @router.post("/{gameinfo}/music/appoint")
 async def music_appoint(request: Request):
     request_info = await core_process_request(request)
+    game_version = request_info["game_version"]
 
+    # the song and the chart are named the way music/reg gets them
     iidxid = int(request_info["root"][0].attrib["iidxid"])
-    music_id = int(request_info["root"][0].attrib["mid"])
-    chart_id = int(request_info["root"][0].attrib["clid"])
+    music_id = _music_id(request_info["root"][0].attrib["mid"], game_version)
+    play_style, chart_id = _chart(int(request_info["root"][0].attrib["clid"]))
 
     db = get_db()
     record = db.table("iidx_scores_best").get(
         (where("iidx_id") == iidxid)
+        & (where("play_style") == play_style)
         & (where("music_id") == music_id)
         & (where("chart_id") == chart_id)
     )

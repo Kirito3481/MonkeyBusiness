@@ -410,21 +410,25 @@ async def iidx32music_reg(request: Request):
 @router.post("/{gameinfo}/IIDX32music/appoint")
 async def iidx32music_appoint(request: Request):
     request_info = await core_process_request(request)
+    game_version = request_info["game_version"]
 
     root = request_info["root"][0]
 
     iidxid = int(root.attrib["iidxid"])
     music_id = int(root.attrib["mid"])
-    chart_id = int(root.attrib["clid"])
+    # clid numbers the ten charts of a song, the five of single play first. The scores are kept by play style
+    # and by the chart of that style, the way music/reg gets them (play_style, note_id).
+    play_style, chart_id = divmod(int(root.attrib["clid"]), 5)
     ctype = int(root.attrib["ctype"])
     subtype = root.attrib["subtype"]
 
     db = get_db()
-    record = db.table("iidx_scores_best").get(
-        (where("iidx_id") == iidxid)
+    this_chart = (
+        (where("play_style") == play_style)
         & (where("music_id") == music_id)
         & (where("chart_id") == chart_id)
     )
+    record = db.table("iidx_scores_best").get((where("iidx_id") == iidxid) & this_chart)
 
     vals = []
     if record is not None:
@@ -437,40 +441,36 @@ async def iidx32music_appoint(request: Request):
             )
         )
 
+    sdata = None
     if ctype == 1:
-        sdata = db.table("iidx_scores_best").get(
-            (where("iidx_id") == int(subtype))
-            & (where("music_id") == music_id)
-            & (where("chart_id") == chart_id)
-        )
+        # a rival's ghost: subtype is the rival's id
+        try:
+            rival = int(subtype)
+        except ValueError:
+            rival = None
+        if rival is not None:
+            sdata = db.table("iidx_scores_best").get((where("iidx_id") == rival) & this_chart)
     elif ctype in (2, 4, 10):
-        sdata = {
-            "game_version": 29,
-            "ghost": "",
-            "ex_score": 0,
-            "iidx_id": 0,
-            "name": "",
-            "pid": 13,
-        }
+        # the best play of the chart
+        for candidate in db.table("iidx_scores_best").search(this_chart):
+            if sdata is None or candidate["ex_score"] > sdata["ex_score"]:
+                sdata = candidate
 
-        for record in db.table("iidx_scores_best").search(
-            (where("music_id") == music_id) & (where("chart_id") == chart_id)
-        ):
-            if record["ex_score"] > sdata["ex_score"]:
-                sdata["game_version"] = record["game_version"]
-                sdata["ghost"] = record["ghost"]
-                sdata["ex_score"] = record["ex_score"]
-                sdata["iidx_id"] = record["iidx_id"]
-                sdata["pid"] = record["pid"]
-
-    if ctype in (1, 2, 4, 10) and sdata["ex_score"] != 0:
+    if sdata is not None and sdata["ex_score"] != 0:
+        # The name the player has in the version the score is from, or in this one. A score can outlive
+        # its player's profile: the ghost is still good then.
+        profile = db.table("iidx_profile").get(where("iidx_id") == sdata["iidx_id"])
+        versions = {} if profile is None else profile.get("version", {})
+        name = "UNK"
+        for version in (sdata["game_version"], game_version):
+            if "djname" in versions.get(str(version), {}):
+                name = versions[str(version)]["djname"]
+                break
         vals.append(
             E.sdata(
                 sdata["ghost"],
                 score=sdata["ex_score"],
-                name=db.table("iidx_profile").get(where("iidx_id") == sdata["iidx_id"])[
-                    "version"
-                ][str(sdata["game_version"])]["djname"],
+                name=name,
                 pid=sdata["pid"],
                 __type="bin",
                 __size=len(sdata["ghost"]) // 2,

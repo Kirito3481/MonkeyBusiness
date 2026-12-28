@@ -14,7 +14,8 @@ router.model_whitelist = ["PIX"]
 # event uploads for the session.
 
 
-@router.post("/{gameinfo}/eventlog/write")
+# "PIX" in the path: other games send eventlog.write here too (see eventlog_write_by_model in modules/__init__.py)
+@router.post("/PIX{gameinfo}/eventlog/write")
 async def museca_eventlog_write(request: Request):
     request_info = await core_process_request(request)
 

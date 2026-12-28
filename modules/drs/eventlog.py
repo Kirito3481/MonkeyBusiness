@@ -8,7 +8,8 @@ router = APIRouter(prefix="/local", tags=["local"])
 router.model_whitelist = ["REC"]
 
 
-@router.post("/{gameinfo}/eventlog/write")
+# "REC" in the path: other games send eventlog.write here too (see eventlog_write_by_model in modules/__init__.py)
+@router.post("/REC{gameinfo}/eventlog/write")
 async def drs_eventlog_write(request: Request):
     request_info = await core_process_request(request)
 

@@ -21,8 +21,10 @@ def get_profile(cid):
 
 def get_game_profile(cid, game_version):
     profile = get_profile(cid)
+    if profile is None:  # a card this server has never seen
+        return None
 
-    return profile["version"].get(str(game_version), None)
+    return profile.get("version", {}).get(str(game_version), None)
 
 
 def get_id_from_profile(cid):
@@ -299,15 +301,29 @@ async def drs_game_sign_up(player: str, request: Request):
 
 
 @router.post("/{gameinfo}/game/get_musicscore_{player}")
-async def drs_get_musicscore(player: str, request: Request):
+async def drs_game_get_musicscore(player: str, request: Request):
     request_info = await core_process_request(request)
     game_version = request_info["game_version"]
 
+    # Only the scores of the player who asks. The card is looked for wherever the request carries it;
+    # a request that names no player at all gets what it always got, every score of this version.
+    root = request_info["root"][0]
+    query = where("game_version") == game_version
+    for tag in ("refid", "dataid"):
+        card = root.find(f".//userid/{tag}")
+        if card is not None and card.text:
+            profile = get_profile(card.text)
+            # -1 is nobody's id: a card without a DRS profile has no scores
+            query &= where("drs_id") == (-1 if profile is None else profile.get("drs_id", -1))
+            break
+    else:
+        code = root.find(".//userid/code")
+        if code is not None and (code.text or "").strip().isdigit():
+            query &= where("drs_id") == int(code.text)
+
     scores = []
     db = get_db()
-    for record in db.table("drs_scores_best").search(
-        (where("game_version") == game_version)
-    ):
+    for record in db.table("drs_scores_best").search(query):
         scores.append(
             [
                 record["music_id"],
@@ -345,7 +361,7 @@ async def drs_get_musicscore(player: str, request: Request):
 
 
 @router.post("/{gameinfo}/game/save_musicscore")
-async def drs_save_musicscore(request: Request):
+async def drs_game_save_musicscore(request: Request):
     request_info = await core_process_request(request)
     game_version = request_info["game_version"]
 
@@ -354,8 +370,15 @@ async def drs_save_musicscore(request: Request):
     root = request_info["root"][0][0]
 
     dataid = root.find("userid/refid").text
-    profile = get_game_profile(dataid, game_version)
-    djid, djid_split = get_id_from_profile(dataid)
+    card_profile = get_profile(dataid)
+    if card_profile is None or "drs_id" not in card_profile:
+        # a card this server has never seen: there is no player to store the score for
+        print(f"drs: score of card {dataid} not saved, the card is not registered")
+        response_body, response_headers = await core_prepare_response(request, E.response(E.game()))
+        return Response(content=response_body, headers=response_headers)
+    djid = card_profile["drs_id"]
+    # without a sign_up for this version the score is still kept, the name follows with the next score
+    profile = get_game_profile(dataid, game_version) or {}
 
     music_id = int(root.find("music_id").text)
     music_type = root.find("music_type").text
@@ -400,7 +423,7 @@ async def drs_save_musicscore(request: Request):
     best_score_data = {
         "game_version": game_version,
         "drs_id": djid,
-        "name": profile["name"],
+        "name": profile.get("name", ""),
         "music_id": music_id,
         "music_type": music_type,
         "score": max(score, best.get("score", score)),
@@ -424,7 +447,7 @@ async def drs_save_musicscore(request: Request):
 
 
 @router.post("/{gameinfo}/game/save_playdata")
-async def drs_save_musicscore(request: Request):
+async def drs_game_save_playdata(request: Request):
     request_info = await core_process_request(request)
     game_version = request_info["game_version"]
 
@@ -433,7 +456,12 @@ async def drs_save_musicscore(request: Request):
     dataid = root.find("userid/refid").text
 
     profile = get_profile(dataid)
-    game_profile = profile["version"].get(str(game_version), {})
+    game_profile = None if profile is None else profile.get("version", {}).get(str(game_version))
+    if game_profile is None:
+        # no sign_up before this: there is no profile to update
+        print(f"drs: play data of card {dataid} not saved, it has no profile for version {game_version}")
+        response_body, response_headers = await core_prepare_response(request, E.response(E.game()))
+        return Response(content=response_body, headers=response_headers)
 
     game_profile["mode_id"] = int(root.find("playinfo/mode_id").text)
     game_profile["music_id"] = int(root.find("playinfo/music_id").text)

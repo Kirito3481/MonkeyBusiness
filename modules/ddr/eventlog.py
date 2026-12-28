@@ -8,7 +8,8 @@ router = APIRouter(prefix="/local2", tags=["local2"])
 router.model_whitelist = ["MDX"]
 
 
-@router.post("/{gameinfo}/eventlog/write")
+# "MDX" in the path: other games send eventlog.write here too (see eventlog_write_by_model in modules/__init__.py)
+@router.post("/MDX{gameinfo}/eventlog/write")
 async def ddr_eventlog_write(request: Request):
     request_info = await core_process_request(request)
 

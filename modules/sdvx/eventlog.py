@@ -8,7 +8,8 @@ router = APIRouter(prefix="/local2", tags=["local2"])
 router.model_whitelist = ["KFC"]
 
 
-@router.post("/{gameinfo}/eventlog/write")
+# "KFC" in the path: other games send eventlog.write here too (see eventlog_write_by_model in modules/__init__.py)
+@router.post("/KFC{gameinfo}/eventlog/write")
 async def sdvx_eventlog_write(request: Request):
     request_info = await core_process_request(request)
 

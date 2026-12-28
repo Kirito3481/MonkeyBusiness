@@ -1027,6 +1027,11 @@ INTERVAL = 2.0  # seconds that each CPU joins later than the one before
 TICK = 50  # between two looks at what there is to send
 BUFFER = 2048  # larger than any packet
 SHOP = "MONKEY"  # the shop that the others see a CPU play at
+# How many rooms may wait for their CPUs at the same time. Each takes a thread from when it opens until its CPUs have
+# been sent, and nobody has this many cabinets: whoever opens more rooms than this only wants to keep the server busy.
+# A room beyond that gets no CPU.
+MAX_ROOMS = 64
+_free_rooms = threading.BoundedSemaphore(MAX_ROOMS)
 
 # A room that CPUs may join: its id, the host's song and chart, the address that the request of the host came from,
 # and the key and the two addresses ("ip:port") that guests reach the host by.
@@ -1144,7 +1149,8 @@ def play(host, key, character, plan, on_arrival):
 
 
 def invite(lobby, room, count, best):
-    """Sends CPUs to a room later on, if nobody else comes.
+    """Sends CPUs to a room later on, if nobody else comes. Returns whether any is going to ask for a seat there. If
+    not (none is wanted, or too many rooms are waiting for theirs already), `lobby.done` is not called either.
 
     lobby: what base.py knows about the room, by its id:
         wait(id)       seconds until the host has waited long enough for real players, or None if the room is gone
@@ -1153,8 +1159,14 @@ def invite(lobby, room, count, best):
         arrived(id)    a CPU with a seat is in the room now, or has given up on it
         done(id)       every CPU that wanted a seat has asked for one: the players only wait for those on the way
     best(song, chart): what has been saved of a chart, see make_plan()"""
-    if count > 0:
+    if count <= 0 or not _free_rooms.acquire(blocking=False):
+        return False
+    try:
         _start("jubeat CPUs", lambda: _fill(lobby, room, min(count, MAX_CPUS), best))
+    except RuntimeError:  # the computer has no thread left
+        _free_rooms.release()
+        return False
+    return True
 
 
 def _fill(lobby, room, count, best):
@@ -1196,6 +1208,7 @@ def _fill(lobby, room, count, best):
             _start(f"jubeat {name}", lambda name=name, cabinet=cabinet, plan=plan: _take_seat(lobby, room, address, Character(name, cabinet, SHOP), plan))
     finally:
         lobby.done(room.id)
+        _free_rooms.release()
 
 
 def _take_seat(lobby, room, address, character, plan):

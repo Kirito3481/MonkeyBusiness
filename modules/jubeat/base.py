@@ -1393,9 +1393,12 @@ class _CpuSeats:
 
     @staticmethod
     def _open_room(roomid):
-        _prune_rooms(int(time.time()))
+        # A look at this room only. Its thread asks every second, and if each of them went through all rooms to drop
+        # the abandoned ones (_prune_rooms), many rooms would keep the lobby busy; a call from a cabinet drops them.
         room = rooms.get(roomid)
-        return None if room is None or room["started"] else room
+        if room is None or room["started"] or int(time.time()) - room["time"] > LOBBY_POOL_MAX_AGE:
+            return None
+        return room
 
     @staticmethod
     @_locked
@@ -1707,13 +1710,13 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
     }
     rooms[roomid] = room
     if cpus > 0 and not password:
-        room["cpus_done"] = False
         key = bytes(byte & 0xFF for byte in room["key"])
 
         def best(song, chart):
             return cpu_best(song, chart, game_version)
 
-        cpu.invite(_CpuSeats, cpu.Room(roomid, mid, seq, client_ip, key, priv, glob), cpus, best)
+        # No CPU comes if too many rooms are waiting for theirs already: this one starts without them then.
+        room["cpus_done"] = not cpu.invite(_CpuSeats, cpu.Room(roomid, mid, seq, client_ip, key, priv, glob), cpus, best)
     return _master_response(room)
 
 

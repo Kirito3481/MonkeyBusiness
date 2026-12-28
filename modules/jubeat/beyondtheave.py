@@ -82,6 +82,11 @@ async def demodata_ave2_get_news(request: Request):
     return await game.demodata_get_news(request)
 
 
+@router.post("/{gameinfo}/demodata_ave2/get_data")
+async def demodata_ave2_get_data(request: Request):
+    return await game.demodata_get_data(request)
+
+
 @router.post("/{gameinfo}/demodata_ave2/get_hitchart")
 async def demodata_ave2_get_hitchart(request: Request):
     return await game.demodata_get_hitchart(request)

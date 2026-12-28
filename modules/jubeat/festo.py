@@ -19,7 +19,7 @@ import os
 from fastapi import APIRouter, Request
 
 from core_common import E
-from modules.jubeat.base import JubeatGame, _int, _weekly_music_node, music_db
+from modules.jubeat.base import JubeatGame, _int, _weekly_music_node, music_db, official_news_node
 
 # jubeat.dll registers every module but lobby (service "lobby") and lab (service "slocal") on the service "local"
 router = APIRouter(prefix="/local", tags=["local"])
@@ -238,7 +238,7 @@ class JubeatFestoGame(JubeatGame):
         return [
             E.rivallist(),
             E.lab_edit_seq(count="0"),
-            E.official_news(E.news_list()),
+            official_news_node(profile),
             E.history(count="0"),
             E.emo_list(E.emo(E.num(int(emo.get(str(EMO), 0)), __type="s32"), id=str(EMO))),
             E.course_list(
@@ -337,6 +337,11 @@ async def demodata_get_jbox_list(request: Request):
 @router.post("/{gameinfo}/demodata/get_news")
 async def demodata_get_news(request: Request):
     return await game.demodata_get_news(request)
+
+
+@router.post("/{gameinfo}/demodata/get_data")
+async def demodata_get_data(request: Request):
+    return await game.demodata_get_data(request)
 
 
 @router.post("/{gameinfo}/demodata/get_hitchart")

@@ -4,6 +4,7 @@ its routes and its settings and hands the requests to a JubeatGame - or to a sub
 version does differently (JubeatFestoGame). This file has no router and no public coroutine on purpose:
 modules/__init__.py runs every file of this folder as a nameless module and would register them a second time."""
 import datetime
+import hashlib
 import json
 import os
 import random
@@ -923,6 +924,7 @@ def update_profile_from_regist(profile, info, player):
         _copy_lists(profile["fill_in_category"]["hard"], fill.find("hard"), FILL_IN_LISTS)
 
     update_profile_from_final(profile, player)
+    check_news(profile, player)
 
     if player.find("navi/flag") is not None:
         profile["navi_flag"] = _int(player, "navi/flag", profile["navi_flag"])
@@ -1237,6 +1239,104 @@ def recommend(game_version, jid, played, today=None):
     for music_id in ave2_newest_first(game_version):
         add(music_id, _closest_chart(game_version, music_id, level, seq))
     return picks
+
+
+# ====================================================================================================
+# news: a picture on the INFORMATION board when a play starts  (after the Rust server's news.rs)
+# ====================================================================================================
+# The game knows no news by itself. It asks for the list with demodata.get_news when its demo runs for the first time
+# and every three hours from then on, and with demodata.get_data for the picture of a news that it has none of. It
+# keeps the pictures in files of its own, named after the id of the news.
+#
+# It does not ask for a picture right away: at a minute and second that it works out from its PCBID, not before it has
+# run for ten minutes, and for one picture every three hours at most. So a news that is new to a cabinet shows up
+# there ten minutes to a little over three hours after the game was started.
+#
+#   get_news res: data/officialnews(@count)/news(@id @type){target s32, value s32, is_always bool}
+#                 The game takes none of the list if one of the five is missing, and festo counts the answer as failed
+#                 without the count. It does nothing with value.
+#                 type      the label on the panel that stands for the news: 1 NEWS, 2 MUSIC, 3 EVENT, 4 CAMPAIGN, 5 CD
+#                 target    0 for everybody (1 and 2: players with a card only, 2 not all of those)
+#                 is_always a player with a card sees the news at every play, not only until they have looked at it
+#   get_data req: data/officialnews/newsid(s16)
+#            res: data/officialnews/data{newsid s16, image(u8 array, @size = its length)}; nothing for another id
+#   player data:  official_news/news_list/news(@id)/is_checked(bool). A guest sees the news for everybody. A player
+#                 with a card sees only those that are in this list as well, and gameend.regist sends the list back
+#                 with what they have looked at.
+#
+# The news is one picture, data/news.png: an image file of 512 x 320, the size of the game's placeholder
+# (INF_MESSAGE_00 to 09), which it draws over. The game has Windows read the file, so a JPEG or BMP under that name
+# does as well. Without the file there is no news. Another picture in its place is picked up without a restart, and
+# gets another id, since the game would go on showing the picture that it has kept under the old one.
+NEWS_TYPE = 1
+NEWS_FOR_EVERYBODY = 0
+NEWS_MOST = 10  # the game takes up to ten news
+NEWS_ROOM = 0x40000  # the longest envelope that the game takes
+NEWS_HEADER = 16 + 2 + 2 + 4  # a digest, two bytes that the game does not look at, how the picture is packed, its length
+NEWS_IMAGE_FILE = 2  # how a picture is packed: 0 and 1 compressed textures, 2 and 3 an image file
+NEWS_KEY = b"s58r~t78hd8s5@6+5u#8[7sa*dy>l;`-\0"  # an image file is XORed with this, over and over, the zero included
+NEWS_PICTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "news.png")
+
+_news_cache = (None, None)  # (when the file was written and how long it is, what news() returns for it)
+
+
+def news_id(picture):
+    """The number of a news, from 1 to 32767, which changes with its picture."""
+    return 1 + int.from_bytes(hashlib.md5(picture).digest()[:2], "big") % 0x7FFF
+
+
+def news_envelope(picture):
+    """An image file packed the way the game unpacks it (sub_1019C940 and sub_1019CA70 of beyond the Ave's jubeat.dll):
+    it takes the first 16 bytes off the next 16, compares the first 16 with the MD5 of all that follows them, and then
+    removes the key from the file."""
+    packed = bytearray(18) + NEWS_IMAGE_FILE.to_bytes(2, "little") + len(picture).to_bytes(4, "little")
+    packed += bytes(byte ^ NEWS_KEY[at % len(NEWS_KEY)] for at, byte in enumerate(picture))
+    digest = hashlib.md5(packed[16:]).digest()
+    for at, mask in enumerate(digest):
+        packed[16 + at] ^= mask
+    packed[:16] = digest
+    return bytes(packed)
+
+
+def news():
+    """(id, picture packed for the game) of the news, or None without a picture that fits into an envelope."""
+    global _news_cache
+    try:
+        stat = os.stat(NEWS_PICTURE)
+        written = (stat.st_mtime_ns, stat.st_size)
+        if _news_cache[0] != written:
+            with open(NEWS_PICTURE, "rb") as f:
+                picture = f.read()
+            fits = 0 < len(picture) <= NEWS_ROOM - NEWS_HEADER
+            _news_cache = (written, (news_id(picture), news_envelope(picture)) if fits else None)
+    except OSError:
+        _news_cache = (None, None)
+    return _news_cache[1]
+
+
+def official_news_node(profile):
+    """official_news of the player data: the news on offer, and whether the player has looked at it."""
+    on_offer = news()
+    listed = []
+    if on_offer is not None:
+        checked = on_offer[0] in (profile.get("checked_news") or [])
+        listed.append(E.news(E.is_checked(checked, __type="bool"), id=str(on_offer[0])))
+    return E.official_news(E.news_list(*listed))
+
+
+def check_news(profile, player):
+    """Notes which news the player has looked at by now (official_news/news_list of gameend.regist's data/player)."""
+    checked = []
+    for item in player.findall("official_news/news_list/news"):
+        try:
+            number = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if number != 0 and _int(item, "is_checked") and number not in checked:
+            checked.append(number)
+    checked += [number for number in profile.get("checked_news") or [] if number not in checked]
+    if checked:
+        profile["checked_news"] = checked[:NEWS_MOST]
 
 
 # ====================================================================================================
@@ -1806,7 +1906,7 @@ class JubeatGame:
 
     def player_nodes(self, profile):
         """The version's own children of the player data, after the shared ones (format_profile)."""
-        return [_lightchat_node(profile["lightchat"], self.lightchat_maps)]
+        return [official_news_node(profile), _lightchat_node(profile["lightchat"], self.lightchat_maps)]
 
     def save_player_nodes(self, profile, player):
         """The version's own part of gameend.regist's data/player, into the profile (gameend_regist saves it)."""
@@ -2068,13 +2168,49 @@ class JubeatGame:
     async def demodata_get_news(self, request):
         request_info = await core_process_request(request)
 
+        on_offer = news()
+        listed = []
+        if on_offer is not None:
+            listed.append(
+                E.news(
+                    E.target(NEWS_FOR_EVERYBODY, __type="s32"),
+                    E.value(0, __type="s32"),
+                    E.is_always(True, __type="bool"),  # at every login, also for who has looked at it
+                    id=str(on_offer[0]),
+                    type=str(NEWS_TYPE),
+                )
+            )
         response = E.response(
             self.module("demodata",
                 E.data(
-                    E.officialnews(count=0),
+                    E.officialnews(*listed, count=str(len(listed))),
                 )
             ),
         )
+
+        response_body, response_headers = await core_prepare_response(request, response)
+        return Response(content=response_body, headers=response_headers)
+
+    async def demodata_get_data(self, request):
+        request_info = await core_process_request(request)
+
+        # The picture of the news that the game asks for, if it is the one on offer.
+        wanted = _int(request_info["root"][0], "data/officialnews/newsid", None)
+        on_offer = news()
+        data = []
+        if on_offer is not None and wanted == on_offer[0]:
+            number, packed = on_offer
+            data.append(
+                E.data(
+                    E.officialnews(
+                        E.data(
+                            E.newsid(number, __type="s16"),
+                            E.image(list(packed), __type="u8", size=str(len(packed))),
+                        ),
+                    ),
+                )
+            )
+        response = E.response(self.module("demodata", *data))
 
         response_body, response_headers = await core_prepare_response(request, response)
         return Response(content=response_body, headers=response_headers)

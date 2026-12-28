@@ -1095,7 +1095,8 @@ def _own_ip(host):
 
 
 def _log(text):
-    print(f"{time.strftime('%H:%M:%S')} jubeat lobby: {text}")
+    # At once, also where the output of the server goes to a file or a journal.
+    print(f"{time.strftime('%H:%M:%S')} jubeat lobby: {text}", flush=True)
 
 
 def _start(name, task):

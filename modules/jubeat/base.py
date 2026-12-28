@@ -1081,9 +1081,10 @@ def _cpu_worth(judgements):
     return sum(count * worth for count, worth in zip(judgements, cpu.WORTH))
 
 
-def save_cpu_plays(result):
+def save_cpu_plays(result, game_version):
     """Keeps how the best play of each chart went, for a CPU to play alike in online matching (cpu_best): how many
-    notes got each judgement. Plays with HARD MODE, where the timing has to be twice as good, are kept apart."""
+    notes got each judgement. Plays with HARD MODE, where the timing has to be twice as good, are kept apart, and so
+    are the plays of each version of the game, like the scores."""
     if result is None:
         return
 
@@ -1105,16 +1106,24 @@ def save_cpu_plays(result):
             continue  # no example for others: nobody has touched a panel
 
         hard = 1 if _int(p, "is_hard_mode") else 0
-        this_chart = (where("music_id") == music_id) & (where("seq") == seq) & (where("hard") == hard)
+        this_chart = (
+            (where("game_version") == game_version)
+            & (where("music_id") == music_id)
+            & (where("seq") == seq)
+            & (where("hard") == hard)
+        )
         known = db.get(this_chart)
         if known is None or _cpu_worth(judgements) >= _cpu_worth(known["judgements"]):
-            db.upsert({"music_id": music_id, "seq": seq, "hard": hard, "judgements": judgements}, this_chart)
+            play = {"game_version": game_version, "music_id": music_id, "seq": seq, "hard": hard, "judgements": judgements}
+            db.upsert(play, this_chart)
 
 
-def cpu_best(music_id, seq):
-    """The best play of a chart that has been saved, whoever played it, and whether it was one with HARD MODE: what
-    CPU1 repeats in online matching (cpu.make_plan). None if nobody has played the chart."""
+def cpu_best(music_id, seq, game_version):
+    """The best play of a chart that has been saved in a version of the game, whoever played it, and whether it was
+    one with HARD MODE: what CPU1 repeats in online matching (cpu.make_plan). None if nobody has played the chart."""
     plays = get_db().table("jubeat_cpu_plays").search((where("music_id") == music_id) & (where("seq") == seq))
+    # The first plays were kept without their version: those count for any.
+    plays = [play for play in plays if play.get("game_version", game_version) == game_version]
     if plays:
         # If both are as good, the one with the stricter timing was the greater feat.
         play = max(plays, key=lambda play: (_cpu_worth(play["judgements"]), play["hard"]))
@@ -1122,7 +1131,9 @@ def cpu_best(music_id, seq):
 
     # A chart that was last played before the judgements were kept: only the score is known, and the CPU plays
     # for that many points.
-    scores = get_db().table("jubeat_scores_best").search((where("music_id") == music_id) & (where("seq") == seq))
+    scores = get_db().table("jubeat_scores_best").search(
+        (where("game_version") == game_version) & (where("music_id") == music_id) & (where("seq") == seq)
+    )
     scores = [row for row in scores if row.get("score", 0) > 0]
     if not scores:
         return None
@@ -1320,9 +1331,9 @@ LOBBY_ALL_MUSIC_OWN_SONG = True  # all music matching: True = everybody plays th
 # the wait for real players is over (start_at) and seats are still free, CPU1, CPU2 and CPU3 take them one after
 # another, two seconds apart. With four players the game starts at once; with fewer, refresh answers start=true as
 # soon as every CPU that comes is in the room. A room with a matching password gets no CPU.
-#   CPU1  plays like the best play of the host's chart that has been saved (the same number of notes of each
-#         judgement; a chart that was only played before these were kept: the same score). It stays out if nobody
-#         has played the chart.
+#   CPU1  plays like the best play of the host's chart that has been saved in the host's version of the game (the
+#         same number of notes of each judgement; a chart that was only played before these were kept: the same
+#         score). It stays out if nobody has played the chart.
 #   CPU2  gets every note right (EXC)
 #   CPU3  plays for SSS, with other points every time
 # How many of them join is set for each version where its lobby is made (JubeatGame(lobby_cpus=...), 0 to 3).
@@ -1639,7 +1650,11 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
     if cpus > 0 and not password:
         room["cpus_done"] = False
         key = bytes(byte & 0xFF for byte in room["key"])
-        cpu.invite(_CpuSeats, cpu.Room(roomid, mid, seq, client_ip, key, priv, glob), cpus, cpu_best)
+
+        def best(song, chart):
+            return cpu_best(song, chart, game_version)
+
+        cpu.invite(_CpuSeats, cpu.Room(roomid, mid, seq, client_ip, key, priv, glob), cpus, best)
     return _master_response(room)
 
 
@@ -1881,7 +1896,7 @@ class JubeatGame:
 
         # With a card or without. Whatever goes wrong here, the game still gets its answer.
         try:
-            save_cpu_plays(result)
+            save_cpu_plays(result, game_version)
         except Exception as error:
             print(f"{time.strftime('%H:%M:%S')} jubeat: cannot keep the plays for the CPUs: {error!r}")
 

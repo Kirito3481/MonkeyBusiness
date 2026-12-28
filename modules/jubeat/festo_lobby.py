@@ -10,7 +10,9 @@ from modules.jubeat.base import JubeatGame
 router = APIRouter(prefix="/lobby", tags=["lobby"])
 router.model_whitelist = ["L44"]
 
-game = JubeatGame(lightchat_maps={}, module_suffix="")  # the lobby needs no settings
+# lobby_cpus: how many CPUs (0 to 3) fill a room when its host has waited for real players long enough, as in
+# beyondtheave_lobby.py; 0 = nobody but real players.
+game = JubeatGame(lightchat_maps={}, module_suffix="", lobby_cpus=3)
 
 
 @router.post("/{gameinfo}/lobby/check")

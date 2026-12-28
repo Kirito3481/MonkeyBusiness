@@ -1295,10 +1295,22 @@ def _hitchart_node(name, music_ids):
 #                master then starts with whoever has connected (alone if nobody has)
 #   report  req: same as refresh      res: data/refresh_intr(s16)
 #
-# Random matching: the entry request carries data/random/level (0..4, only sent in
-# that mode) and the game plays whatever music/id the response names, so a random
-# player can be put into any waiting room. Such a request looks for an existing room
-# first and only opens its own room when nothing is waiting.
+# MATCHING SELECT (random matching): the entry request carries data/random/level (only
+# sent in that mode), the panel that the player has picked: it stands for a range of
+# levels (LOBBY_SELECT_LEVELS). The game plays whatever music/id the response names, so
+# such a player is sent to any room whose host plays a chart of these levels, the one
+# that has waited longest first.
+#
+# If there is none, the player gets no room of their own at first: somebody who comes a
+# little later with a song of their own would never meet them. The entry is answered
+# with status 1 instead. To the game that is a call that the server has refused: it goes
+# on showing that it is looking for others, counts to 300 and enters again with the same
+# request (jubeat.dll sub_101C5DD0), ten seconds later; that interval is the game's. So
+# the requests at 0, 10 and 20 seconds are refused and the one at 30 seconds
+# (LOBBY_SEARCH) opens the room, with the song that the game has drawn, unless a room
+# that suits has opened in the meantime. Part of that time (LOBBY_SEARCH_COUNTED) counts
+# as time that the room has waited already, so the CPUs come and the game starts that
+# much sooner. Somebody who has chosen a song gets a room at once.
 #
 # All music matching: shopinfo's all_music_matching/is_available switches the feature
 # on; the game then sends data/all_music_matching/is_available = true unless its song is
@@ -1324,6 +1336,13 @@ LOBBY_CHECK_INTERVAL = 3  # seconds between check polls
 LOBBY_REFRESH_INTR = 2  # seconds between master refresh polls
 LOBBY_POOL_MAX_AGE = 10  # seconds without refresh before a room is considered dead
 LOBBY_MAX_MEMBERS = 4  # master + 3 guests
+# MATCHING SELECT, see above. The levels that each of its panels stands for, as in the game's music_db.dll; any other
+# panel takes every level.
+LOBBY_SELECT_LEVELS = {1: (1, 3), 2: (4, 6), 3: (7, 8), 4: (9, 10)}
+LOBBY_SEARCH = 30  # seconds such a player looks for a room of others before opening one (0 = gets a room at once)
+LOBBY_SEARCH_EARLY = 2  # a request this much before the end of the search ends it all the same: the game counts its own time
+LOBBY_SEARCH_GIVEN_UP = 30  # somebody who has not asked again for this long has stopped looking; the game needs 10
+LOBBY_SEARCH_COUNTED = 15  # seconds of the search that count as time the room has waited; with all of it, nobody could join
 LOBBY_ALL_MUSIC_MAX_LEVEL_GAP = None  # all music matching: biggest chart level difference, None = any
 LOBBY_ALL_MUSIC_OWN_SONG = True  # all music matching: True = everybody plays the song they picked, False = the room's song
 
@@ -1345,7 +1364,13 @@ LOBBY_CPU_WAIT = 15  # longest time the start is held back for CPUs on their way
 # In-memory room pool: roomid -> room dict. Cleared on server restart. The threads of the CPUs read and change it
 # too, so everything that touches it holds this lock.
 rooms = {}
+# Those who take any song and have found no room so far: pcbid -> when they first asked and when they last did.
+searches = {}
 _lobby_lock = threading.RLock()
+
+
+def _lobby_log(text):
+    print(f"{time.strftime('%H:%M:%S')} jubeat lobby: {text}", flush=True)
 
 
 def _locked(function):
@@ -1425,6 +1450,9 @@ def _lobby_int_list(node, path):
 def _prune_rooms(now):
     for roomid in [r for r, room in rooms.items() if now - room["time"] > LOBBY_POOL_MAX_AGE]:
         del rooms[roomid]
+    moment = time.time()
+    for pcbid in [p for p, search in searches.items() if moment - search["last"] >= LOBBY_SEARCH_GIVEN_UP]:
+        del searches[pcbid]
 
 
 def _my_room(pcbid):
@@ -1463,14 +1491,19 @@ def _join(room, local_cnt, lkey_id, music=None):
     return _guest_response(room, music)
 
 
-def _random_room_order(room, random_level, level):
-    # Best room for a random player: another random master of the same level band,
-    # then the closest chart level, then the room that has waited longest.
-    return (
-        0 if room["random_level"] == random_level else 1,
-        abs(room["level"] - level),
-        room["created"],
-    )
+def _search(pcbid):
+    """Takes note that somebody who takes any song has found no room. Returns for how long they have been looking if
+    that is long enough to open one for them, and None if they are to ask again."""
+    moment = time.time()
+    search = searches.get(pcbid)
+    if search is None:
+        search = searches[pcbid] = {"since": moment, "last": moment}
+    search["last"] = moment
+    spent = moment - search["since"]
+    if spent + LOBBY_SEARCH_EARLY < LOBBY_SEARCH:
+        return None
+    del searches[pcbid]
+    return spent
 
 
 def _all_music_allowed(room, level):
@@ -1544,7 +1577,10 @@ def lobby_check(pcbid, game_version):
 
 @_locked
 def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
-    """client_ip: where the request came from, to tell how the server reaches the cabinet. cpus: how many CPUs may
+    """Returns the data of the answer, or None if there is no room yet and the game is to ask again (MATCHING
+    SELECT).
+
+    client_ip: where the request came from, to tell how the server reaches the cabinet. cpus: how many CPUs may
     join a room that this request opens."""
     now = int(time.time())
     _prune_rooms(now)
@@ -1552,9 +1588,9 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
     mid = _lobby_int(data, "music/id")
     seq = _lobby_int(data, "music/seq")
     level = _lobby_int(data, "music/level")
-    # random/level is only present in random matching
-    random_level = _lobby_int(data, "random/level", -1) if data.find("random/level") is not None else None
-    is_random = random_level is not None
+    # random/level is only present with MATCHING SELECT
+    is_random = data.find("random/level") is not None
+    levels = LOBBY_SELECT_LEVELS.get(_lobby_int(data, "random/level", -1), (0, 255)) if is_random else None
     all_music = _lobby_text(data, "all_music_matching/is_available", "1") not in ("0", "false")
     key = _lobby_int_list(data, "connect/key")
     glob = _lobby_text(data, "connect/global", "0.0.0.0:0")
@@ -1585,18 +1621,18 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
     if lkey_id is not None:
         for room in rooms.values():
             if room["owner"] != pcbid and lkey_id in room["homed_lkeys"] and not room["started"]:
+                searches.pop(pcbid, None)
                 return _guest_response(room)
 
-    # 3) Cross-group join. Random matching takes any waiting room (the response names
-    #    the song to play) as long as that room's song is one everybody can play.
-    #    Normal matching prefers a room with the same song; with all music matching
-    #    on both sides it falls back to a room with another song.
+    # 3) Cross-group join. MATCHING SELECT takes the room that has waited longest among
+    #    those whose host plays a chart of the levels that the player has picked (the
+    #    response names the song to play), as long as that room's song is one everybody
+    #    can play. Normal matching prefers a room with the same song; with all music
+    #    matching on both sides it falls back to a room with another song.
     candidates = [room for room in rooms.values() if _can_join(room, *join_args)]
     if is_random:
-        candidates = sorted(
-            (room for room in candidates if room["all_music"]),
-            key=lambda room: _random_room_order(room, random_level, level),
-        )
+        # rooms keeps the order in which they were opened
+        candidates = [room for room in candidates if room["all_music"] and levels[0] <= room["level"] <= levels[1]]
     else:
         same_song = [room for room in candidates if room["mid"] == mid]
         if same_song or not all_music:
@@ -1610,6 +1646,8 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
         if own is not None:
             del rooms[own["roomid"]]  # lone random master moves into the other room
         room = candidates[0]
+        if searches.pop(pcbid, None) is not None:
+            _lobby_log(f"{pcbid} (MATCHING SELECT) has found room {room['roomid']} and plays its song, {room['mid']}")
         keep_song = not is_random and room["mid"] != mid and LOBBY_ALL_MUSIC_OWN_SONG
         return _join(room, local_cnt, lkey_id, (mid, seq) if keep_song else None)
 
@@ -1617,7 +1655,20 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
         own["time"] = now
         return _master_response(own)
 
-    # 4) Nothing to join: open a new room and become its master.
+    # 4) Nothing to join. Somebody who takes any song is to ask again for a while (see MATCHING SELECT above);
+    #    everybody else opens a new room and becomes its master.
+    waited = 0
+    if is_random and LOBBY_SEARCH > 0:
+        is_new = pcbid not in searches
+        spent = _search(pcbid)
+        if spent is None:
+            if is_new:
+                which = f"levels {levels[0]} to {levels[1]}" if levels[1] < 255 else "any level"
+                _lobby_log(f"{pcbid} (MATCHING SELECT, {which}) finds no room and looks for one for {LOBBY_SEARCH} s")
+            return None
+        _lobby_log(f"{pcbid} (MATCHING SELECT) has found no room in {spent:.0f} s and opens one with song {mid}")
+        waited = min(spent, LOBBY_SEARCH_COUNTED, LOBBY_ENTRY_TIMEOUT)
+
     roomid = random.randint(1, 0x7FFFFFFF)
     while roomid in rooms:
         roomid = random.randint(1, 0x7FFFFFFF)
@@ -1629,7 +1680,6 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
         "mid": mid,
         "seq": seq,
         "level": level,
-        "random_level": random_level,
         "all_music": all_music,
         "members": local_cnt,
         "key": (key + [0] * 12)[:12],
@@ -1639,7 +1689,9 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
         "lkey": lkey_id or "",
         "homed_lkeys": {lkey_id} if lkey_id else set(),
         "random_seed": random.randint(0, 0x7FFFFFFF),
-        "start_at": now + LOBBY_ENTRY_TIMEOUT,  # when the wait for real players is over: CPUs come, then refresh answers start=true
+        # When the wait for real players is over: CPUs come, then refresh answers start=true. Sooner for somebody
+        # who has looked for a room for a while already.
+        "start_at": now + LOBBY_ENTRY_TIMEOUT - waited,
         "started": False,  # start was sent: the master is closing its entry, nobody may join any more
         "created": now,
         "time": now,
@@ -2048,7 +2100,11 @@ class JubeatGame:
         data = request_info["root"][0].find("data")
         client_ip = request.client.host if request.client else None
         entry = lobby_entry(_pcbid(request_info, request), request_info["game_version"], data, client_ip, self.lobby_cpus)
-        response = E.response(self.module("lobby", entry))
+        if entry is None:
+            # No room yet. Any status but 0 is a call that the server has refused; the game makes it again later.
+            response = E.response(self.module("lobby", status=1))
+        else:
+            response = E.response(self.module("lobby", entry))
 
         response_body, response_headers = await core_prepare_response(request, response)
         return Response(content=response_body, headers=response_headers)

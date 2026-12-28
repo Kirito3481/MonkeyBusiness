@@ -8,10 +8,13 @@ import json
 import os
 import random
 import statistics
+import threading
 import time
 from core_common import core_process_request, core_prepare_response, E
 from core_database import get_db, where
 from fastapi import Response
+
+from modules.jubeat import cpu
 
 
 # ====================================================================================================
@@ -1068,6 +1071,65 @@ def save_scores(jid, game_version, result, profile):
         profile["last"]["seq_id"] = seq
 
 
+# From the worst to the best, as cpu.py counts them.
+CPU_JUDGEMENTS = ("nr_miss", "nr_poor", "nr_good", "nr_great", "nr_perfect")
+
+
+def _cpu_worth(judgements):
+    """What the notes of a play add to the score, in tenths of a perfect note. The bonus for the gauge is not
+    known, but it hardly ever differs."""
+    return sum(count * worth for count, worth in zip(judgements, cpu.WORTH))
+
+
+def save_cpu_plays(result):
+    """Keeps how the best play of each chart went, for a CPU to play alike in online matching (cpu_best): how many
+    notes got each judgement. Plays with HARD MODE, where the timing has to be twice as good, are kept apart."""
+    if result is None:
+        return
+
+    db = get_db().table("jubeat_cpu_plays")
+
+    for tune in result.findall("tune"):
+        p = tune.find("player")
+        score_node = p.find("score") if p is not None else None
+        if score_node is None or any(p.find(name) is None for name in CPU_JUDGEMENTS):
+            continue
+
+        music_id = _int(tune, "music", -1)
+        seq = int(score_node.get("seq", "0"))
+        if music_id < 0 or seq not in (0, 1, 2):
+            continue
+
+        judgements = [_int(p, name) for name in CPU_JUDGEMENTS]
+        if min(judgements) < 0 or not any(judgements[1:]):
+            continue  # no example for others: nobody has touched a panel
+
+        hard = 1 if _int(p, "is_hard_mode") else 0
+        this_chart = (where("music_id") == music_id) & (where("seq") == seq) & (where("hard") == hard)
+        known = db.get(this_chart)
+        if known is None or _cpu_worth(judgements) >= _cpu_worth(known["judgements"]):
+            db.upsert({"music_id": music_id, "seq": seq, "hard": hard, "judgements": judgements}, this_chart)
+
+
+def cpu_best(music_id, seq):
+    """The best play of a chart that has been saved, whoever played it, and whether it was one with HARD MODE: what
+    CPU1 repeats in online matching (cpu.make_plan). None if nobody has played the chart."""
+    plays = get_db().table("jubeat_cpu_plays").search((where("music_id") == music_id) & (where("seq") == seq))
+    if plays:
+        # If both are as good, the one with the stricter timing was the greater feat.
+        play = max(plays, key=lambda play: (_cpu_worth(play["judgements"]), play["hard"]))
+        return (cpu.RECORD, list(play["judgements"])), bool(play["hard"])
+
+    # A chart that was last played before the judgements were kept: only the score is known, and the CPU plays
+    # for that many points.
+    scores = get_db().table("jubeat_scores_best").search((where("music_id") == music_id) & (where("seq") == seq))
+    scores = [row for row in scores if row.get("score", 0) > 0]
+    if not scores:
+        return None
+    row = max(scores, key=lambda row: (row["score"], row.get("hard", 0)))
+    return (cpu.POINTS, cpu.within_rank(min(row["score"], cpu.MAX_SCORE + cpu.MAX_BONUS))), bool(row.get("hard", 0))
+
+
 def update_fc_challenge(profile, result, player):
     """Full combo challenge: today's state from the tune results, the whim state as the game sends it."""
     tunes = []
@@ -1241,7 +1303,9 @@ def _hitchart_node(name, music_ids):
 # entry_timeout, which it clamps to 15..90 s) and cannot extend it afterwards, but it
 # starts early when a refresh answers start=true. So the game gets the longest wait and
 # the server ends it: after LOBBY_ENTRY_TIMEOUT when nobody joined, and every join
-# pushes the start to at least LOBBY_JOIN_EXTEND seconds after that join.
+# pushes the start to at least LOBBY_JOIN_EXTEND seconds after that join. Where CPUs are
+# switched on (see LOBBY_CPU_WAIT below), they fill the free seats at that moment, and the
+# start follows as soon as they are in the room.
 LOBBY_ENTRY_TIMEOUT = 30  # seconds a master waits while nobody has joined
 LOBBY_JOIN_EXTEND = 20  # seconds the room stays open after somebody joined (0 = joins do not extend)
 LOBBY_MAX_WAIT = 90  # longest wait in total; the game accepts 15..90
@@ -1252,8 +1316,81 @@ LOBBY_MAX_MEMBERS = 4  # master + 3 guests
 LOBBY_ALL_MUSIC_MAX_LEVEL_GAP = None  # all music matching: biggest chart level difference, None = any
 LOBBY_ALL_MUSIC_OWN_SONG = True  # all music matching: True = everybody plays the song they picked, False = the room's song
 
-# In-memory room pool: roomid -> room dict. Cleared on server restart.
+# CPU players (cpu.py). The game has none, so the server joins the room as if it were the cabinets of guests: when
+# the wait for real players is over (start_at) and seats are still free, CPU1, CPU2 and CPU3 take them one after
+# another, two seconds apart. With four players the game starts at once; with fewer, refresh answers start=true as
+# soon as every CPU that comes is in the room. A room with a matching password gets no CPU.
+#   CPU1  plays like the best play of the host's chart that has been saved (the same number of notes of each
+#         judgement; a chart that was only played before these were kept: the same score). It stays out if nobody
+#         has played the chart.
+#   CPU2  gets every note right (EXC)
+#   CPU3  plays for SSS, with other points every time
+# How many of them join is set for each version where its lobby is made (JubeatGame(lobby_cpus=...), 0 to 3).
+#
+# A real player who joins moves start_at (LOBBY_JOIN_EXTEND), and the CPUs with it. They never come later than
+# LOBBY_CPU_WAIT before the game's own deadline (LOBBY_MAX_WAIT) though: the game lets nobody in after that.
+LOBBY_CPU_WAIT = 15  # longest time the start is held back for CPUs on their way; only used up if one cannot connect
+
+# In-memory room pool: roomid -> room dict. Cleared on server restart. The threads of the CPUs read and change it
+# too, so everything that touches it holds this lock.
 rooms = {}
+_lobby_lock = threading.RLock()
+
+
+def _locked(function):
+    def locked(*args, **kwargs):
+        with _lobby_lock:
+            return function(*args, **kwargs)
+
+    return locked
+
+
+class _CpuSeats:
+    """What cpu.py asks about a room, by its id (see cpu.invite)."""
+
+    @staticmethod
+    def _open_room(roomid):
+        _prune_rooms(int(time.time()))
+        room = rooms.get(roomid)
+        return None if room is None or room["started"] else room
+
+    @staticmethod
+    @_locked
+    def wait(roomid):
+        room = _CpuSeats._open_room(roomid)
+        if room is None:
+            return None
+        return min(room["start_at"], room["created"] + LOBBY_MAX_WAIT - LOBBY_CPU_WAIT) - time.time()
+
+    @staticmethod
+    @_locked
+    def is_open(roomid):
+        room = _CpuSeats._open_room(roomid)
+        return room is not None and room["members"] < LOBBY_MAX_MEMBERS
+
+    @staticmethod
+    @_locked
+    def reserve(roomid):
+        room = _CpuSeats._open_room(roomid)
+        if room is None or room["members"] >= LOBBY_MAX_MEMBERS:
+            return False
+        room["members"] += 1
+        room["cpus_on_the_way"] += 1
+        return True
+
+    @staticmethod
+    @_locked
+    def arrived(roomid):
+        room = rooms.get(roomid)
+        if room is not None:
+            room["cpus_on_the_way"] = max(room["cpus_on_the_way"] - 1, 0)
+
+    @staticmethod
+    @_locked
+    def done(roomid):
+        room = rooms.get(roomid)
+        if room is not None:
+            room["cpus_done"] = True
 
 
 def _lobby_text(node, path, default=""):
@@ -1366,6 +1503,7 @@ def _guest_response(room, music=None):
     )
 
 
+@_locked
 def lobby_check(pcbid, game_version):
     now = int(time.time())
     _prune_rooms(now)
@@ -1393,7 +1531,10 @@ def lobby_check(pcbid, game_version):
     )
 
 
-def lobby_entry(pcbid, game_version, data):
+@_locked
+def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
+    """client_ip: where the request came from, to tell how the server reaches the cabinet. cpus: how many CPUs may
+    join a room that this request opens."""
     now = int(time.time())
     _prune_rooms(now)
 
@@ -1487,15 +1628,22 @@ def lobby_entry(pcbid, game_version, data):
         "lkey": lkey_id or "",
         "homed_lkeys": {lkey_id} if lkey_id else set(),
         "random_seed": random.randint(0, 0x7FFFFFFF),
-        "start_at": now + LOBBY_ENTRY_TIMEOUT,  # when refresh starts answering start=true
+        "start_at": now + LOBBY_ENTRY_TIMEOUT,  # when the wait for real players is over: CPUs come, then refresh answers start=true
         "started": False,  # start was sent: the master is closing its entry, nobody may join any more
         "created": now,
         "time": now,
+        "cpus_on_the_way": 0,  # CPUs that have taken a seat, but are not in the room yet
+        "cpus_done": True,  # no CPU is going to ask for a seat any more
     }
     rooms[roomid] = room
+    if cpus > 0 and not password:
+        room["cpus_done"] = False
+        key = bytes(byte & 0xFF for byte in room["key"])
+        cpu.invite(_CpuSeats, cpu.Room(roomid, mid, seq, client_ip, key, priv, glob), cpus, cpu_best)
     return _master_response(room)
 
 
+@_locked
 def lobby_refresh(pcbid, data):
     now = int(time.time())
     _prune_rooms(now)
@@ -1504,7 +1652,10 @@ def lobby_refresh(pcbid, data):
     room = rooms.get(_lobby_int(data, "roomid"))
     if room is not None and room["owner"] == pcbid:
         room["time"] = now
-        if time.time() >= room["start_at"]:
+        since = time.time() - room["start_at"]
+        # The wait for real players is over. CPUs come now, and the start waits until they are in the room.
+        cpus_are_coming = not room["cpus_done"] or room["cpus_on_the_way"] > 0
+        if since >= 0 and not (cpus_are_coming and since < LOBBY_CPU_WAIT):
             room["started"] = start = True
 
     return E.data(
@@ -1513,6 +1664,7 @@ def lobby_refresh(pcbid, data):
     )
 
 
+@_locked
 def lobby_report(pcbid, data):
     roomid = _lobby_int(data, "roomid")
     room = rooms.get(roomid)
@@ -1552,8 +1704,9 @@ class JubeatGame:
 
     MODULE_SUFFIX = "ave2"
 
-    def __init__(self, lightchat_maps, module_suffix=None):
+    def __init__(self, lightchat_maps, module_suffix=None, lobby_cpus=0):
         self.lightchat_maps = lightchat_maps  # see beyondtheave.py
+        self.lobby_cpus = lobby_cpus  # how many CPUs join a room of the lobby when real players are missing (LOBBY_CPU_WAIT)
         if module_suffix is not None:
             self.MODULE_SUFFIX = module_suffix
 
@@ -1726,6 +1879,12 @@ class JubeatGame:
             update_fc_challenge(profile, result, player)
             _save_profile(refid, game_version, profile)
 
+        # With a card or without. Whatever goes wrong here, the game still gets its answer.
+        try:
+            save_cpu_plays(result)
+        except Exception as error:
+            print(f"{time.strftime('%H:%M:%S')} jubeat: cannot keep the plays for the CPUs: {error!r}")
+
         response = E.response(
             self.module("gameend",
                 E.data(
@@ -1872,7 +2031,9 @@ class JubeatGame:
         request_info = await core_process_request(request)
 
         data = request_info["root"][0].find("data")
-        response = E.response(self.module("lobby", lobby_entry(_pcbid(request_info, request), request_info["game_version"], data)))
+        client_ip = request.client.host if request.client else None
+        entry = lobby_entry(_pcbid(request_info, request), request_info["game_version"], data, client_ip, self.lobby_cpus)
+        response = E.response(self.module("lobby", entry))
 
         response_body, response_headers = await core_prepare_response(request, response)
         return Response(content=response_body, headers=response_headers)

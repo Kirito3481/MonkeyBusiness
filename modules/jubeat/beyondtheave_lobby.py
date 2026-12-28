@@ -8,7 +8,9 @@ from modules.jubeat.base import JubeatGame
 router = APIRouter(prefix="/lobby", tags=["lobby"])
 router.model_whitelist = ["L44"]
 
-game = JubeatGame(lightchat_maps={})  # the lobby needs no settings; the rooms live in base.py, shared
+# The rooms live in base.py, shared. lobby_cpus: how many CPUs (0 to 3) fill a room when its host has waited for real
+# players long enough (base.py: LOBBY_ENTRY_TIMEOUT, and the comment above LOBBY_CPU_WAIT); 0 = nobody but real players.
+game = JubeatGame(lightchat_maps={}, lobby_cpus=3)
 
 
 @router.post("/{gameinfo}/lobby_ave2/check")

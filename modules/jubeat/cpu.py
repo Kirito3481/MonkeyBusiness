@@ -1035,7 +1035,9 @@ _free_rooms = threading.BoundedSemaphore(MAX_ROOMS)
 
 # A room that CPUs may join: its id, the host's song and chart, the address that the request of the host came from,
 # and the key and the two addresses ("ip:port") that guests reach the host by.
-Room = namedtuple("Room", "id song chart ip key private global_")
+# ip: where the request for the room came from. guests: the computers that its guests are at (guest_ip), a set that
+# base.py keeps adding to.
+Room = namedtuple("Room", "id song chart ip key private global_ guests")
 
 
 def aim(points, dice):
@@ -1075,18 +1077,58 @@ def make_plan(way, best):
 
 def _parse_address(text):
     ip, _, port = text.rpartition(":")
-    socket.inet_aton(ip)
-    return ip, int(port)
+    return socket.inet_ntoa(socket.inet_aton(ip)), int(port)
+
+
+# The addresses of a room are whatever its cabinets tell, in the request for the room and later to each other. A CPU
+# only sends to the computers that a request of the room has come from: otherwise anybody who can ask for a room
+# could have the server send packets to any computer. A game on this computer itself is taken at its word. True
+# takes this limit away, for cabinets that ask the server from another address than the one they play at (two lines
+# to the internet, a relay in between).
+SEND_ANYWHERE = False
+
+# Where the CPUs of this server listen right now. They are players of a room like the others.
+_cpu_addresses = set()
+
+
+def _same_computer(ip, other):
+    try:
+        return socket.inet_aton(ip) == socket.inet_aton(other)
+    except (OSError, TypeError):
+        return False
 
 
 def host_address(room):
-    """Where the server can reach the host, or None if the host has not told an address that can be used."""
+    """Where the server can reach the host, or None if the host has not told an address that can be used: it has to
+    be where its request came from (see SEND_ANYWHERE), unless that was this computer itself."""
     try:
         private, global_ = _parse_address(room.private), _parse_address(room.global_)
     except (OSError, ValueError):
         return None
-    address = private if room.ip is None or room.ip.startswith("127.") or room.ip == private[0] else global_
+    if (room.ip or "").startswith("127.") or _same_computer(room.ip, private[0]):
+        address = private
+    elif SEND_ANYWHERE or _same_computer(room.ip, global_[0]):
+        address = global_
+    else:
+        return None
     return address if address[1] and address[0] != "0.0.0.0" else None
+
+
+def guest_ip(ip, private):
+    """The computer that a guest of a room is at, for Room.guests: where its request came from, or what it tells
+    itself if that was this computer. None if there is no telling."""
+    try:
+        if (ip or "").startswith("127."):
+            ip = _parse_address(private)[0]
+        return socket.inet_ntoa(socket.inet_aton(ip))
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _may_send(to, host, guests):
+    """Whether a CPU sends a packet to an address that its host has told: to the computer of the host, to another
+    CPU, and to a guest whose request the server has seen (see SEND_ANYWHERE)."""
+    return SEND_ANYWHERE or to[0] == host[0] or to in _cpu_addresses or to[0] in guests
 
 
 def _own_ip(host):
@@ -1113,13 +1155,16 @@ def _now():
     return time.monotonic() * 1000
 
 
-def play(host, key, character, plan, on_arrival):
+def play(host, key, character, plan, on_arrival, guests=()):
     """Plays a song with a host. Returns whether it has let the CPU in, which `on_arrival` tells as soon as it
-    happens."""
+    happens. guests: the addresses of the room's other players as the server knows them (Room.guests)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    own = None
     try:
         sock.bind((_own_ip(host), 0))
-        member = Member(sock.getsockname(), host, key, character, plan, _now())
+        own = sock.getsockname()
+        _cpu_addresses.add(own)
+        member = Member(own, host, key, character, plan, _now())
         has_joined = False
         # When to look at what there is to send even if nothing has come. The first time is at once.
         tick = _now()
@@ -1134,6 +1179,8 @@ def play(host, key, character, plan, on_arrival):
                 # On Windows, a reset says that nobody has received an earlier packet. The host may still come.
                 tick = _now() + TICK
             for to, packet in member.poll(_now()):
+                if not _may_send(to, host, guests):
+                    continue
                 try:
                     sock.sendto(packet, to)
                 except OSError:
@@ -1145,6 +1192,7 @@ def play(host, key, character, plan, on_arrival):
             if member.is_gone():
                 return has_joined
     finally:
+        _cpu_addresses.discard(own)
         sock.close()
 
 
@@ -1182,7 +1230,10 @@ def _fill(lobby, room, count, best):
             time.sleep(min(left, 1.0))
         address = host_address(room)
         if address is None:
-            _log(f"no CPU joins room {room.id}: its host has no address that the server can reach ({room.private}, {room.global_})")
+            _log(
+                f"no CPU joins room {room.id}: its host has told no address that the server can use "
+                f"({room.private}, {room.global_}; its request came from {room.ip})"
+            )
             return
         song = f"{room.song} {CHART_NAMES[room.chart % CHARTS]}"
         has_come = False
@@ -1222,7 +1273,7 @@ def _take_seat(lobby, room, address, character, plan):
 
     where = f"{address[0]}:{address[1]}"
     try:
-        if play(address, room.key, character, plan, give_up_seat):
+        if play(address, room.key, character, plan, give_up_seat, room.guests):
             _log(f"{character.name} has left the room of {where}")
         else:
             _log(f"{character.name} cannot reach the cabinet at {where} over UDP")

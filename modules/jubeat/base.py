@@ -1597,6 +1597,13 @@ def _can_join(room, pcbid, game_version, password, local_cnt, exception, lkey_id
     )
 
 
+def _note_guest(room, client_ip, private):
+    """Takes note of where a guest is, as far as its request tells. The CPUs of the room keep the same set."""
+    ip = cpu.guest_ip(client_ip, private)
+    if ip:
+        room["guests"].add(ip)
+
+
 def _join(room, local_cnt, lkey_id, music=None):
     room["members"] += local_cnt
     now = time.time()
@@ -1751,6 +1758,7 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
         for room in rooms.values():
             if room["owner"] != pcbid and lkey_id in room["homed_lkeys"] and not room["started"]:
                 searches.pop(pcbid, None)
+                _note_guest(room, client_ip, priv)
                 return _guest_response(room)
 
     # 3) Cross-group join. MATCHING SELECT takes the room that has waited longest among
@@ -1778,6 +1786,7 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
         if searches.pop(pcbid, None) is not None:
             _lobby_log(f"{pcbid} (MATCHING SELECT) has found room {room['roomid']} and plays its song, {room['mid']}")
         keep_song = not is_random and room["mid"] != mid and LOBBY_ALL_MUSIC_OWN_SONG
+        _note_guest(room, client_ip, priv)
         return _join(room, local_cnt, lkey_id, (mid, seq) if keep_song else None)
 
     if own is not None:
@@ -1826,6 +1835,7 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
         "time": now,
         "cpus_on_the_way": 0,  # CPUs that have taken a seat, but are not in the room yet
         "cpus_done": True,  # no CPU is going to ask for a seat any more
+        "guests": set(),  # the computers that its guests are at: the CPUs only send to these (cpu.guest_ip)
     }
     # Somebody else who takes any song may be between two requests (see MATCHING SELECT above).
     room["start_at"] = max(room["start_at"], _awaited_until(room))
@@ -1837,7 +1847,7 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
             return cpu_best(song, chart, game_version)
 
         # No CPU comes if too many rooms are waiting for theirs already: this one starts without them then.
-        room["cpus_done"] = not cpu.invite(_CpuSeats, cpu.Room(roomid, mid, seq, client_ip, key, priv, glob), cpus, best)
+        room["cpus_done"] = not cpu.invite(_CpuSeats, cpu.Room(roomid, mid, seq, client_ip, key, priv, glob, room["guests"]), cpus, best)
     return _master_response(room)
 
 

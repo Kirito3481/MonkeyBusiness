@@ -1413,11 +1413,14 @@ def _hitchart_node(name, music_ids):
 # with status 1 instead. To the game that is a call that the server has refused: it goes
 # on showing that it is looking for others, counts to 300 and enters again with the same
 # request (jubeat.dll sub_101C5DD0), ten seconds later; that interval is the game's. So
-# the requests at 0, 10 and 20 seconds are refused and the one at 30 seconds
-# (LOBBY_SEARCH) opens the room, with the song that the game has drawn, unless a room
-# that suits has opened in the meantime. Part of that time (LOBBY_SEARCH_COUNTED) counts
-# as time that the room has waited already, so the CPUs come and the game starts that
-# much sooner. Somebody who has chosen a song gets a room at once.
+# the request at 0 seconds is refused and the one at 10 seconds (LOBBY_SEARCH) opens the
+# room, with the song that the game has drawn, unless a room that suits has opened in the
+# meantime. That time (LOBBY_SEARCH_COUNTED) counts as time that the room has waited
+# already, so the CPUs come and the game starts that much sooner: LOBBY_ENTRY_TIMEOUT
+# after the first request, like everybody else. Only while somebody else is still looking
+# who could take the room, it stays open until they have asked again: two who look at
+# the same time would never meet otherwise. Somebody who has chosen a song gets a room
+# at once.
 #
 # All music matching: shopinfo's all_music_matching/is_available switches the feature
 # on; the game then sends data/all_music_matching/is_available = true unless its song is
@@ -1436,8 +1439,8 @@ def _hitchart_node(name, music_ids):
 # pushes the start to at least LOBBY_JOIN_EXTEND seconds after that join. Where CPUs are
 # switched on (see LOBBY_CPU_WAIT below), they fill the free seats at that moment, and the
 # start follows as soon as they are in the room.
-LOBBY_ENTRY_TIMEOUT = 30  # seconds a master waits while nobody has joined
-LOBBY_JOIN_EXTEND = 20  # seconds the room stays open after somebody joined (0 = joins do not extend)
+LOBBY_ENTRY_TIMEOUT = 15  # seconds a master waits while nobody has joined
+LOBBY_JOIN_EXTEND = 10  # seconds the room stays open after somebody joined (0 = joins do not extend)
 LOBBY_MAX_WAIT = 90  # longest wait in total; the game accepts 15..90
 LOBBY_CHECK_INTERVAL = 3  # seconds between check polls
 LOBBY_REFRESH_INTR = 2  # seconds between master refresh polls
@@ -1446,10 +1449,11 @@ LOBBY_MAX_MEMBERS = 4  # master + 3 guests
 # MATCHING SELECT, see above. The levels that each of its panels stands for, as in the game's music_db.dll; any other
 # panel takes every level.
 LOBBY_SELECT_LEVELS = {1: (1, 3), 2: (4, 6), 3: (7, 8), 4: (9, 10)}
-LOBBY_SEARCH = 30  # seconds such a player looks for a room of others before opening one (0 = gets a room at once)
+LOBBY_SEARCH = 10  # seconds such a player looks for a room of others before opening one (0 = gets a room at once)
 LOBBY_SEARCH_EARLY = 2  # a request this much before the end of the search ends it all the same: the game counts its own time
+LOBBY_SEARCH_ASKS_AGAIN = 10  # seconds after which a game that was refused enters again; the game's own interval
 LOBBY_SEARCH_GIVEN_UP = 30  # somebody who has not asked again for this long has stopped looking; the game needs 10
-LOBBY_SEARCH_COUNTED = 15  # seconds of the search that count as time the room has waited; with all of it, nobody could join
+LOBBY_SEARCH_COUNTED = 10  # seconds of the search that count as time the room has waited
 LOBBY_ALL_MUSIC_MAX_LEVEL_GAP = None  # all music matching: biggest chart level difference, None = any
 LOBBY_ALL_MUSIC_OWN_SONG = True  # all music matching: True = everybody plays the song they picked, False = the room's song
 
@@ -1471,7 +1475,8 @@ LOBBY_CPU_WAIT = 15  # longest time the start is held back for CPUs on their way
 # In-memory room pool: roomid -> room dict. Cleared on server restart. The threads of the CPUs read and change it
 # too, so everything that touches it holds this lock.
 rooms = {}
-# Those who take any song and have found no room so far: pcbid -> when they first asked and when they last did.
+# Those who take any song and have found no room so far: pcbid -> when they first asked, when they last did and
+# what room they would take (wants).
 searches = {}
 _lobby_lock = threading.RLock()
 
@@ -1601,19 +1606,33 @@ def _join(room, local_cnt, lkey_id, music=None):
     return _guest_response(room, music)
 
 
-def _search(pcbid):
+def _search(pcbid, wants):
     """Takes note that somebody who takes any song has found no room. Returns for how long they have been looking if
-    that is long enough to open one for them, and None if they are to ask again."""
+    that is long enough to open one for them, and None if they are to ask again. wants: the levels they take and
+    what _can_join asks of them."""
     moment = time.time()
     search = searches.get(pcbid)
     if search is None:
         search = searches[pcbid] = {"since": moment, "last": moment}
     search["last"] = moment
+    search["wants"] = wants
     spent = moment - search["since"]
     if spent + LOBBY_SEARCH_EARLY < LOBBY_SEARCH:
         return None
     del searches[pcbid]
     return spent
+
+
+def _awaited_until(room):
+    """Until when a room is to stay open for those who are still looking and would take it: they ask again
+    LOBBY_SEARCH_ASKS_AGAIN after their last request. 0 if there is nobody."""
+    moment, until = time.time(), 0
+    for search in searches.values():
+        asks_again = search["last"] + LOBBY_SEARCH_ASKS_AGAIN + LOBBY_SEARCH_EARLY
+        levels, join_args = search["wants"]
+        if moment < asks_again and room["all_music"] and levels[0] <= room["level"] <= levels[1] and _can_join(room, *join_args):
+            until = max(until, asks_again)
+    return until
 
 
 def _all_music_allowed(room, level):
@@ -1770,7 +1789,7 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
     waited = 0
     if is_random and LOBBY_SEARCH > 0:
         is_new = pcbid not in searches
-        spent = _search(pcbid)
+        spent = _search(pcbid, (levels, join_args))
         if spent is None:
             if is_new:
                 which = f"levels {levels[0]} to {levels[1]}" if levels[1] < 255 else "any level"
@@ -1808,6 +1827,8 @@ def lobby_entry(pcbid, game_version, data, client_ip=None, cpus=0):
         "cpus_on_the_way": 0,  # CPUs that have taken a seat, but are not in the room yet
         "cpus_done": True,  # no CPU is going to ask for a seat any more
     }
+    # Somebody else who takes any song may be between two requests (see MATCHING SELECT above).
+    room["start_at"] = max(room["start_at"], _awaited_until(room))
     rooms[roomid] = room
     if cpus > 0 and not password:
         key = bytes(byte & 0xFF for byte in room["key"])

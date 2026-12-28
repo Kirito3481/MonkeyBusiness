@@ -1104,6 +1104,8 @@ def save_cpu_plays(result, game_version):
         judgements = [_int(p, name) for name in CPU_JUDGEMENTS]
         if min(judgements) < 0 or not any(judgements[1:]):
             continue  # no example for others: nobody has touched a panel
+        if sum(judgements) > cpu.MAX_HISTORY:
+            continue  # no chart has this many notes, and a CPU goes through all of them to get ready (cpu.skill_points)
 
         hard = 1 if _int(p, "is_hard_mode") else 0
         this_chart = (
@@ -1122,8 +1124,13 @@ def cpu_best(music_id, seq, game_version):
     """The best play of a chart that has been saved in a version of the game, whoever played it, and whether it was
     one with HARD MODE: what CPU1 repeats in online matching (cpu.make_plan). None if nobody has played the chart."""
     plays = get_db().table("jubeat_cpu_plays").search((where("music_id") == music_id) & (where("seq") == seq))
-    # The first plays were kept without their version: those count for any.
-    plays = [play for play in plays if play.get("game_version", game_version) == game_version]
+    # The first plays were kept without their version: those count for any. One with more notes than any chart has
+    # was not played, whenever it was kept (save_cpu_plays).
+    plays = [
+        play
+        for play in plays
+        if play.get("game_version", game_version) == game_version and sum(play["judgements"]) <= cpu.MAX_HISTORY
+    ]
     if plays:
         # If both are as good, the one with the stricter timing was the greater feat.
         play = max(plays, key=lambda play: (_cpu_worth(play["judgements"]), play["hard"]))

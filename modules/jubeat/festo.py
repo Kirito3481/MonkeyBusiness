@@ -38,6 +38,11 @@ EVENT_STATUS_OPEN = 0x1  # the player's event state: 0x1 open, 0x2 completed
 # without pos_index (an older file) falls back to bemaniutils' list, which fits the stock 2022-05-24 data only.
 FESTO_DEBUT_VERSION = 14
 HOT_MUSIC_LIST_STOCK = [0] * 37 + [-4194304, -2080769, -1, -17, -3, -33554433, -242, -268435473, 1073741823, -1073748992, 15] + [0] * 16
+# Places among festo's own that its last music_info.xml leaves empty. A cabinet that has been given the songs of
+# earlier years as well (omnimix) has 25 more songs of festo there: those that festo had and lost again, 90000025
+# for one, which are not in the json. They are pick up songs too. The game takes the list only as far as it has the
+# songs, so on the stock data these places count for nothing. (The places are those of the Rust server.)
+FESTO_LOST_PLACES = (*range(1237, 1241), 1242, 1245, 1247, *range(1249, 1257), 1303, *range(1308, 1312), *range(1314, 1319))
 _hot_music_cache = {}
 
 
@@ -45,13 +50,19 @@ def hot_music_list(game_version):
     """The 64 s32 of hot_music_list for the songs of data/<game version>/music_db.json."""
     cached = _hot_music_cache.get(game_version)
     if cached is None:
-        bits, with_pos_index = [0] * 64, False
+        bits, debut_at = [0] * 64, {}
         for song in music_db(game_version).values():
             if len(song) > 5 and song[5] is not None:
-                with_pos_index = True
+                debut_at[song[5]] = song[0]
                 if song[0] == FESTO_DEBUT_VERSION and 0 <= song[5] < 64 * 32:
                     bits[song[5] // 32] |= 1 << (song[5] % 32)
-        cached = [bit - (1 << 32) if bit >= (1 << 31) else bit for bit in bits] if with_pos_index else HOT_MUSIC_LIST_STOCK
+        if not debut_at:
+            bits = [bit & 0xFFFFFFFF for bit in HOT_MUSIC_LIST_STOCK]
+        for place in FESTO_LOST_PLACES:
+            # not where the json has a song of another version: then its places are not those of the stock data
+            if debut_at.get(place, FESTO_DEBUT_VERSION) == FESTO_DEBUT_VERSION:
+                bits[place // 32] |= 1 << (place % 32)
+        cached = [bit - (1 << 32) if bit >= (1 << 31) else bit for bit in bits]
         _hot_music_cache[game_version] = cached
     return cached
 

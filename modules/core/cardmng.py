@@ -195,9 +195,21 @@ async def cardmng_getrefid(request: Request):
         response_body, response_headers = await core_prepare_response(request, response)
         return Response(content=response_body, headers=response_headers)
 
-    register_card(cid, passwd)
+    # A game sends this for a card that inquire has called not registered, and only such a card gets its PIN
+    # from here. The PIN of a registered card stays as it is: otherwise anybody who knows a card number could
+    # replace it. (The same request again, after an answer that got lost, still gets its answer.)
+    pin = get_pin(cid)
+    if pin is None:
+        pin = passwd
+        register_card(cid, pin)
+    elif passwd != pin:
+        print(f"cardmng.getrefid: card {cid} is registered already, its PIN stays as it is")
+        response = E.response(E.getrefid(status=STATUS_INVALID_PIN))
+        response_body, response_headers = await core_prepare_response(request, response)
+        return Response(content=response_body, headers=response_headers)
+
     if request_info["model"] in PROFILE_TABLES:
-        create_profile(request_info["model"], request_info["game_version"], cid, passwd)
+        create_profile(request_info["model"], request_info["game_version"], cid, pin)
 
     response = E.response(
         E.getrefid(

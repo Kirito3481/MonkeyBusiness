@@ -11,7 +11,7 @@ off_102BC458 jbox, off_102BC2B0 lab) name the methods. No LIGHT CHAT; instead TU
 EMO shop, team battle, hike event, travel and stamp events. The scores (get_mdata, parser sub_100F2410), the save
 (gameend.regist, tune sender sub_100EF040) and the lobby have the same nodes as beyond the Ave's. What bemaniutils'
 festo serves - it runs on real cabinets - is the reference for which nodes are sent: like there, team_battle,
-hike_event, travel, stamp, emo_list and tip_list are served empty, which keeps those events off."""
+hike_event, travel, stamp and tip_list are served empty, which keeps those events off. The shop is below (SHOPS)."""
 import datetime
 import json
 import os
@@ -66,6 +66,64 @@ try:
         COURSES = json.load(_f)
 except (OSError, ValueError):
     COURSES = []
+
+
+# The SHOP and emo, which is what its shops take. The game has no request of its own for them. It reads the shops and
+# the kinds of emo from the info (shop info parser sub_10164590, each shop by sub_101665C0) and how much emo a player
+# has from the player data (sub_100E84E0); when the play is over it says how much they have by then (sub_100DB6B0).
+# Everything else is the game's own doing:
+#   - After each tune it adds emo of the kind that its main shop takes (sub_1002D810): 5 for a clear, 1 more for the
+#     first clear of a chart, 2 each for a full combo and an excellent. Somebody who has not played a tune yet gets 50
+#     (sub_10059960). It counts up to 99,999. The main shop is the first one of type 1, else the first of type 2
+#     (sub_100DBEE0).
+#   - It takes the price from the purse and gives what was bought (sub_10042860, sub_100E34C0). What was bought comes
+#     back with the save like everything else that the player has: the ticket below in info/bonus_tune_points.
+#   - A shop that has nothing left for the player is shown dark and cannot be entered (sub_100412C0).
+#   - Below the shops it has one of its own, emoSAPO, where emo of the kind of the type 2 shop can be given away
+#     (sub_10166AE0). To the game that is the shop with the number 3, so no shop here may have that number.
+# The game has room for 5 shops with 100 goods each and for 10 kinds of emo.
+#
+# Of the two shops that festo had from 2021-01-04 on, only emo MART is here, and all that it sells is the ticket for a
+# BONUS TUNE: it adds 1000 to the BONUS TUNE gauge, which is one whole bonus tune, and can be bought again as long as
+# the gauge is not above 20000 (sub_1003D980, sub_100E34C0). festo STORE, which sold songs, is left out.
+EMO = 1  # the one kind of emo: the plain one. The game takes 0 for no kind at all and keeps a kind 3 of its own making.
+EMO_PICTURE = 1  # EMO_01 in the game's tex_l44fo_emo_img.bin, the plain face
+EMO_MOST = 99_999  # what the game counts up to
+SHOP_TYPE_MART = 2  # the types as the game numbers them: 1 took the emo of the month, 3 events, 4 emoSAPO, 5 festo STORE
+GOOD_TICKET = 7  # what can be bought (detail@type): 1 song, 2 title, 3 marker, 4 play background, 5 yubibell, 7 this ticket
+SHOP_NEVER = 4_102_444_800_000  # when a shop closes, in ms: the first day of 2100
+# Each shop: its number (never 3), its type, its sign (SPI_SHOP_002 in tex_l44fo_shop_img_00N.bin) and its goods:
+# (number in that shop, what it is, which one - the game does not look at that for a ticket -, price in emo).
+SHOPS = [
+    {"id": 2, "type": SHOP_TYPE_MART, "picture": 2, "goods": [(1, GOOD_TICKET, 0, 200)]},
+]
+
+
+def _shop_nodes():
+    # As sub_101665C0 reads them; the game refuses the whole info over a shop or a good with something missing.
+    return [
+        E.shop(
+            E.tex_id(shop["picture"], __type="s32"),
+            E("type", shop["type"], __type="u8"),
+            E.emo_id(EMO, __type="s32"),
+            E.priority(0, __type="s32"),
+            E.etime(SHOP_NEVER, __type="u64"),
+            E.item_list(
+                *[
+                    E.item(
+                        E.priority(0, __type="s32"),
+                        E.price(price, __type="s32"),
+                        E.is_secret(False, __type="bool"),  # a good whose name and picture stay hidden until it is bought
+                        E.detail(E.value(value, __type="s32"), type=str(sort)),
+                        id=str(number),
+                    )
+                    for number, sort, value, price in shop["goods"]
+                ]
+            ),
+            id=str(shop["id"]),
+        )
+        for shop in SHOPS
+    ]
 
 
 def _course_etime(course):
@@ -146,14 +204,16 @@ class JubeatFestoGame(JubeatGame):
             E.konami_logo_50th(E.is_available(True, __type="bool")),
             E.expert_option(E.is_available(True, __type="bool")),
             E.all_music_matching(E.is_available(True, __type="bool")),
-            E.department(E.shop_list()),
+            E.department(E.shop_list(*_shop_nodes())),
             E.question_list(),
             E.course_list(*_course_nodes()),
             E.share_music(),
             _weekly_music_node(game_version),
             E.add_default_music_list([0] * 64, __type="s32"),
             E.team_battle(),
-            E.emo_list(),
+            # The kinds of emo. Each needs its picture and is_exchange, which would keep the game from adding to a
+            # kind and from taking from it (sub_100DAD90, sub_100DAD50).
+            E.emo_list(E.emo(E.tex_id(EMO_PICTURE, __type="s32"), E.is_exchange(False, __type="bool"), id=str(EMO))),
             E.hike_event(),
             E.tip_list(),
             E.travel(),
@@ -169,19 +229,23 @@ class JubeatFestoGame(JubeatGame):
     def player_nodes(self, profile):
         # The player parser (sub_100E84E0) reads these after the shared nodes. course_list carries the status of every
         # course (seen / played / cleared bits) and the category_list the categories of the TUNE RUN select.
+        # emo_list is how much the player has of each kind of emo: the game refuses the login unless there is exactly
+        # one entry for each kind that the info names. department has an is_new for every shop, which the game
+        # insists on; it puts a mark on a shop of type 1 or 3 (sub_100412C0).
         dungeon = profile.get("festo_dungeon") or {}
         status = profile.get("course_status") or {}
+        emo = profile.get("emo") or {}
         return [
             E.rivallist(),
             E.lab_edit_seq(count="0"),
             E.official_news(E.news_list()),
             E.history(count="0"),
-            E.emo_list(),
+            E.emo_list(E.emo(E.num(int(emo.get(str(EMO), 0)), __type="s32"), id=str(EMO))),
             E.course_list(
                 *[E.course(E.status(int(status.get(str(course["id"]), 0)), __type="s8"), id=str(course["id"])) for course in COURSES],
                 E.category_list(*[E.category(E.is_display(True, __type="bool"), id=str(category)) for category in range(1, 7)]),
             ),
-            E.department(E.shop_list()),
+            E.department(E.shop_list(*[E.shop(E.is_new(False, __type="bool"), id=str(shop["id"])) for shop in SHOPS])),
             E.stamp(E.sheet_list()),
             E.festo_dungeon(
                 E.phase(int(dungeon.get("phase", 0)), __type="s32"),
@@ -202,6 +266,14 @@ class JubeatFestoGame(JubeatGame):
         dungeon = player.find("festo_dungeon")
         if dungeon is not None:
             profile["festo_dungeon"] = {"phase": _int(dungeon, "phase"), "clear_flag": _int(dungeon, "clear_flag")}
+        # emo_list/emo@id/num: what is in the purse by now, earned and spent in this play included. The game does the
+        # sums, and this is where they are kept. With it come lists of what was earned for what and spent on what
+        # (get_list, use_list, department/item_list), which nothing here needs.
+        for kind in player.findall("emo_list/emo"):
+            if kind.find("num") is not None and (kind.get("id") or "").isdigit() and int(kind.get("id")) > 0:
+                purse = profile.setdefault("emo", {})
+                if str(int(kind.get("id"))) in purse or len(purse) < 10:
+                    purse[str(int(kind.get("id")))] = min(max(_int(kind, "num"), 0), EMO_MOST)
 
 
 game = JubeatFestoGame(lightchat_maps={})  # festo has no LIGHT CHAT

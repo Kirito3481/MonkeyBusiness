@@ -62,6 +62,23 @@ def carry_over_profile(cid, game_version):
     return True
 
 
+# ---------------------------------------------------------------- clear lamps
+# clear_type as the game sends it in sv_save_m and reads it in sv_load_m: 1 played, 2 clear, 3 excessive clear, then
+#   EXCEED GEAR  4 UC, 5 PUC, 6 MAXXIVE clear   (MAXXIVE came in 2025 and took the next free number)
+#   NABLA        4 MAXXIVE clear, 5 UC, 6 PUC
+# so in EXCEED GEAR the higher number is not always the better lamp: MAXXIVE is below UC. (Known from what other
+# servers for the two versions write about it, not read out of soundvoltex.dll.)
+CLEAR_ORDER = {6: (0, 1, 2, 3, 6, 4, 5)}  # game version -> its numbers from the lowest lamp to the highest
+
+
+def better_clear(a, b, game_version):
+    """The better lamp of two clear_type numbers of that game version."""
+    order = CLEAR_ORDER.get(game_version)
+    if order is None:
+        return max(a, b)
+    return max(a, b, key=lambda number: order.index(number) if number in order else number)
+
+
 def player_card(root):
     # The player record is keyed by the card number. The game sends it as refid and, since
     # cardmng hands the same value out as dataid, as dataid too - but refid is the one that is
@@ -328,6 +345,11 @@ def _lobby_address(node, name):
     if len(parts) == 4 and all(p.isdigit() and int(p) < 256 for p in parts):
         return " ".join(str(int(p)) for p in parts)
     return "0 0 0 0"
+
+
+def _lobby_place(entry):
+    # what tells one cabinet from another: lip alone is not enough, two shops can use the same inner addresses
+    return entry["gip"], entry["lip"], entry["port"]
 
 
 def _lobby_prune(now):
@@ -939,7 +961,7 @@ class SdvxGame:
             "music_type": music_type,
             "score": max(score, best.get("score", score)),
             "exscore": max(exscore, best.get("exscore", exscore)),
-            "clear_type": max(clear_type, best.get("clear_type", clear_type)),
+            "clear_type": better_clear(clear_type, best.get("clear_type", clear_type), game_version),
             "score_grade": max(score_grade, best.get("score_grade", score_grade)),
             "btn_rate": max(btn_rate, best.get("btn_rate", btn_rate)),
             "long_rate": max(long_rate, best.get("long_rate", long_rate)),
@@ -966,20 +988,26 @@ class SdvxGame:
         request_info = await core_process_request(request)
         game_version = request_info["game_version"]
 
-        best_scores = []
+        # One entry for a chart: the best play of it, and of equal ones the one that is kept longest. (There is a
+        # row for every player who has played the chart.)
+        tops = {}
         db = get_db()
         for record in db.table("sdvx_scores_best").search(
             (where("game_version") == game_version)
         ):
-            best_scores.append(
-                [
-                    record["music_id"],
-                    record["music_type"],
-                    record["sdvx_id"],
-                    record["name"],
-                    record["score"],
-                ]
-            )
+            chart = (record["music_id"], record["music_type"])
+            if chart not in tops or record["score"] > tops[chart]["score"]:
+                tops[chart] = record
+        best_scores = [
+            [
+                record["music_id"],
+                record["music_type"],
+                record["sdvx_id"],
+                record["name"],
+                record["score"],
+            ]
+            for record in tops.values()
+        ]
 
         response = E.response(
             E.game(
@@ -1134,10 +1162,12 @@ class SdvxGame:
         }
 
         entry_id = _lobby_int(root, "entry_id")
-        if entry_id not in lobby_entries:
-            # A cabinet that re-enters after a timeout, or a fresh one: give it a new id.
-            # (Stale ids from the same lip/port are replaced so a reboot does not leave a ghost.)
-            for eid in [k for k, v in lobby_entries.items() if v["lip"] == entry["lip"] and v["port"] == entry["port"]]:
+        known = lobby_entries.get(entry_id)
+        if known is None or _lobby_place(known) != _lobby_place(entry):
+            # A fresh cabinet, one that re-enters after a timeout, or one whose id is another cabinet's by now (the
+            # ids start again with the server, while the cabinets go on polling with the ones they had): give it a
+            # new id. (Stale ids of the same cabinet are replaced so a reboot does not leave a ghost.)
+            for eid in [k for k, v in lobby_entries.items() if _lobby_place(v) == _lobby_place(entry)]:
                 del lobby_entries[eid]
             entry_id = _next_entry_id[0]
             _next_entry_id[0] = _next_entry_id[0] % 0xFFFFFFFF + 1

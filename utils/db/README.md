@@ -27,6 +27,20 @@ Run them from the server folder, as in the examples.
 
 To fix a record by hand: export, edit the json file, import.
 
+## Fix data
+
+### [fix_sdvx_clear_lamps.py](fix_sdvx_clear_lamps.py)
+
+EXCEED GEAR and NABLA number the clear lamps differently (EXCEED GEAR: 4 UC, 5 PUC, 6 MAXXIVE; NABLA: 4 MAXXIVE, 5 UC, 6 PUC),
+and best scores were kept under the other game's numbers: NABLA's while it still counted as version 6, EXCEED GEAR's
+when a card was carried over to NABLA. A MAXXIVE clear of EXCEED GEAR also replaced a UC or a PUC. This sets the lamps
+of the kept best scores right, as far as the best score itself and the play log (`sdvx_scores`) tell what was played.
+Only the lamp changes. A backup (`db_<time>.sqlite3`) is written first.
+
+- `python utils\db\fix_sdvx_clear_lamps.py` shows how many lamps would change and changes nothing
+
+- `python utils\db\fix_sdvx_clear_lamps.py --apply` changes them
+
 ## Shrink DB
 
 ### [trim_monkey_db.py](trim_monkey_db.py) 

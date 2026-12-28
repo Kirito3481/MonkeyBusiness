@@ -16,8 +16,13 @@ import modules
 import utils.card as conv
 
 from core_common import core_process_request, core_prepare_response, E
+from core_database import get_db
 
 import socket
+
+
+# Open db.sqlite3 now rather than on the first request: a db.json from before SQLite is imported here.
+get_db()
 
 
 def urlpathjoin(parts, sep="/"):

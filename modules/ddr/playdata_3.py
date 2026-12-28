@@ -1,14 +1,13 @@
 import random
 import time
 
-from tinydb import Query, where
 
 import config
 
 from fastapi import APIRouter, Request, Response
 
 from core_common import core_process_request, core_prepare_response, E
-from core_database import get_db
+from core_database import get_db, Query, where
 
 from os import path
 import json

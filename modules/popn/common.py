@@ -1,10 +1,9 @@
 import random
 import time
 
-from tinydb import where
 
 from core_common import E
-from core_database import get_db
+from core_database import get_db, where
 
 # pop'n music pcb24/info24/player24 protocol. The module names date from pop'n 24
 # Usaneko, but M39-2025092400 is pop'n music Jam&Fizz (popn22.dll psmap tables):

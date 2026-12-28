@@ -1,13 +1,29 @@
 import argparse
+import sys
 import xml.etree.ElementTree as ET
 from enum import IntEnum
+from os import path
 
-from tinydb import TinyDB, where
-from tinydb.middlewares import CachingMiddleware
-from tinydb.storages import JSONStorage
+sys.path.insert(0, path.join(path.dirname(path.abspath(__file__)), "..", ".."))
+
+from core_database import Database, where
 
 
 def main(automap_xml, version, monkey_db, iidx_id):
+    if not path.exists(monkey_db):
+        raise SystemExit(f"ERROR: {monkey_db} not found (start the server once to create it)")
+
+    iidx_id = int(iidx_id.replace("-", ""))
+
+    db = Database(monkey_db)
+    with db.transaction():  # stored together at the end, or not at all after an error
+        total_count = import_scores(db, automap_xml, version, monkey_db, iidx_id)
+    db.close()
+    print()
+    print(f"{total_count} scores imported to IIDX profile {iidx_id} in {monkey_db}")
+
+
+def import_scores(db, automap_xml, version, monkey_db, iidx_id):
     class ClearFlags(IntEnum):
         NO_PLAY = 0
         FAILED = 1
@@ -17,19 +33,6 @@ def main(automap_xml, version, monkey_db, iidx_id):
         HARD_CLEAR = 5
         EX_HARD_CLEAR = 6
         FULL_COMBO = 7
-
-    storage = CachingMiddleware(JSONStorage)
-    storage.WRITE_CACHE_SIZE = 5000
-
-    db = TinyDB(
-        monkey_db,
-        indent=2,
-        encoding="utf-8",
-        ensure_ascii=False,
-        storage=storage,
-    )
-
-    iidx_id = int(iidx_id.replace("-", ""))
 
     profile = db.table("iidx_profile").get(where("iidx_id") == iidx_id)
     if profile == None:
@@ -178,9 +181,7 @@ def main(automap_xml, version, monkey_db, iidx_id):
                 & (where("chart_id") == difficulty),
             )
 
-    db.close()
-    print()
-    print(f"{total_count} scores imported to IIDX profile {iidx_id} in {monkey_db}")
+    return total_count
 
 
 if __name__ == "__main__":
@@ -192,7 +193,7 @@ if __name__ == "__main__":
         default=30,
         type=int,
     )
-    parser.add_argument("--monkey_db", help="Output json file", required=True)
+    parser.add_argument("--monkey_db", help="Server database", default="db.sqlite3")
     parser.add_argument("--iidx_id", help="12345678", required=True)
     args = parser.parse_args()
 

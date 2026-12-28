@@ -1,11 +1,10 @@
 import argparse
-import time
-from os import stat
-from shutil import copy
+import sys
+from os import path, stat
 
-from tinydb import TinyDB, where
-from tinydb.middlewares import CachingMiddleware
-from tinydb.storages import JSONStorage
+sys.path.insert(0, path.join(path.dirname(path.abspath(__file__)), "..", ".."))
+
+from core_database import DB_FILE, get_db, where
 
 
 def delete_scores(user_id, game):
@@ -33,22 +32,12 @@ if __name__ == "__main__":
     parser.add_argument("-i", "--user_id", help="ex: 12345678", required=True)
     args = parser.parse_args()
 
-    storage = CachingMiddleware(JSONStorage)
-    storage.WRITE_CACHE_SIZE = 5000
+    infile = DB_FILE
 
-    infile = "db.json"
-    outfile = f"db_{round(time.time())}.json"
+    db = get_db()
+    print("Backup written to", db.backup())
 
-    copy(infile, outfile)
-
-    db = TinyDB(
-        infile,
-        indent=2,
-        encoding="utf-8",
-        ensure_ascii=False,
-        storage=storage,
-    )
-
+    db.compact()  # so that the sizes below only differ by what is removed
     start_size = stat(infile).st_size
 
     game = args.game.lower()
@@ -58,6 +47,7 @@ if __name__ == "__main__":
     else:
         delete_scores(user_id, game)
 
+    db.compact()
     db.close()
 
     end_size = stat(infile).st_size

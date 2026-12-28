@@ -1,7 +1,6 @@
 import xml.etree.ElementTree as ET
 from os import path
 
-from tinydb import Query, where
 
 import config
 import datetime
@@ -12,7 +11,7 @@ import time
 from fastapi import Response
 
 from core_common import core_process_request, core_prepare_response, E
-from core_database import get_db
+from core_database import get_db, Query, where
 
 # What every SOUND VOLTEX version shares. The versions themselves are exceedgear.py (game.sv6_*) and nabla.py
 # (game.sv7_*): each owns its router, its routes and its settings and hands the requests to an SdvxGame.

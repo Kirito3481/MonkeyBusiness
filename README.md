@@ -8,6 +8,8 @@ Run [start.bat (Windows)](start.bat) or [start.sh (Linux, MacOS)](start.sh)
 
 [web interface](https://github.com/drmext/BounceTrippy/releases), [score import](utils/db)
 
+Player data is saved in `db.sqlite3`. A `db.json` from an older version is imported automatically on the first start and kept as a backup ([details and tools](utils/db)).
+
 ## Playable Games
 - IIDX 18-20, 29-33 (Online Arena/BPL support)
 - DDR A20P, A3, WORLD (OmniMIX/GF, BPL, and [Fake PFREE](https://github.com/drmext/BemaniPatcher/blob/nopr/ddra3.html#L133) support)

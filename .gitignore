@@ -1,6 +1,7 @@
 *.pyc
 *.xml
 /db*.json
+/db*.sqlite3*
 /*.db
 .idea/
 .venv/

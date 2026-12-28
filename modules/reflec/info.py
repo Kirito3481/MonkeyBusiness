@@ -1,11 +1,10 @@
 import time
 
-from tinydb import where
 
 from fastapi import APIRouter, Request, Response
 
 from core_common import core_process_request, core_prepare_response, E
-from core_database import get_db
+from core_database import get_db, where
 
 # reflecbeat.dll: info, player, pcb and shop are CXrpcModules on "local2", lobby on "lobby2".
 router = APIRouter(prefix="/local2", tags=["local2"])

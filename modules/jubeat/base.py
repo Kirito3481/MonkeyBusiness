@@ -10,8 +10,7 @@ import random
 import statistics
 import time
 from core_common import core_process_request, core_prepare_response, E
-from core_database import get_db
-from tinydb import where
+from core_database import get_db, where
 from fastapi import Response
 
 

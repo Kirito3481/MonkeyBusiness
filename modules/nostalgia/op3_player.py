@@ -1,4 +1,3 @@
-from tinydb import Query, where
 
 import random
 import time
@@ -6,7 +5,7 @@ import time
 from fastapi import APIRouter, Request, Response
 
 from core_common import core_process_request, core_prepare_response, E
-from core_database import get_db
+from core_database import get_db, Query, where
 
 router = APIRouter(prefix="/local", tags=["local"])
 router.model_whitelist = ["PAN"]

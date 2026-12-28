@@ -1,25 +1,28 @@
 import argparse
+import sys
 import xml.etree.ElementTree as ET
+from os import path
 
-from tinydb import TinyDB, where
-from tinydb.middlewares import CachingMiddleware
-from tinydb.storages import JSONStorage
+sys.path.insert(0, path.join(path.dirname(path.abspath(__file__)), "..", ".."))
+
+from core_database import Database, where
 
 
 def main(automap_xml, version, monkey_db, ddr_id):
-    storage = CachingMiddleware(JSONStorage)
-    storage.WRITE_CACHE_SIZE = 5000
-
-    db = TinyDB(
-        monkey_db,
-        indent=2,
-        encoding="utf-8",
-        ensure_ascii=False,
-        storage=storage,
-    )
+    if not path.exists(monkey_db):
+        raise SystemExit(f"ERROR: {monkey_db} not found (start the server once to create it)")
 
     ddr_id = int(ddr_id.replace("-", ""))
 
+    db = Database(monkey_db)
+    with db.transaction():  # stored together at the end, or not at all after an error
+        total_count = import_scores(db, automap_xml, version, monkey_db, ddr_id)
+    db.close()
+    print()
+    print(f"{total_count} scores imported to DDR profile {ddr_id} in {monkey_db}")
+
+
+def import_scores(db, automap_xml, version, monkey_db, ddr_id):
     profile = db.table("ddr_profile").get(where("ddr_id") == ddr_id)
     if profile == None:
         raise SystemExit(f"ERROR: DDR profile {ddr_id} not in {monkey_db}")
@@ -147,9 +150,7 @@ def main(automap_xml, version, monkey_db, ddr_id):
                 & (where("difficulty") == difficulty),
             )
 
-    db.close()
-    print()
-    print(f"{total_count} scores imported to DDR profile {ddr_id} in {monkey_db}")
+    return total_count
 
 
 if __name__ == "__main__":
@@ -161,7 +162,7 @@ if __name__ == "__main__":
         default=3,
         type=int,
     )
-    parser.add_argument("--monkey_db", help="Output json file", required=True)
+    parser.add_argument("--monkey_db", help="Server database", default="db.sqlite3")
     parser.add_argument("--ddr_id", help="12345678", required=True)
     args = parser.parse_args()
 
